@@ -114,6 +114,13 @@ if test "x${with_aim_h5}" != xno; then
 fi
 AM_CONDITIONAL([HAVE_AIM_H5], [test "x${have_aim_h5}" = xyes])
 
+# optional direct libaim 0.0.1 C17 bridge (OFF by default)
+AC_ARG_ENABLE(aim-direct, [AS_HELP_STRING([--enable-aim-direct], [enable optional direct libaim 0.0.1 C17 bridge (default: no / OFF)])], [enable_aim_direct=$enableval], [enable_aim_direct=no])
+if test "x${enable_aim_direct}" = xyes; then
+  AC_DEFINE([BAGEL_AIM_DIRECT], [1], [Define if direct libaim C17 bridge is enabled])
+fi
+AM_CONDITIONAL([AIM_DIRECT], [test "x${enable_aim_direct}" = xyes])
+
 AC_LANG_POP()
 
 if test "x${use_mkl}" = xyes; then
