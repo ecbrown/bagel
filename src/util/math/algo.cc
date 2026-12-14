@@ -26,6 +26,7 @@
 #include <src/util/math/algo.h>
 #include <bagel_config.h>
 #ifdef HAVE_MKL_H
+#include <mkl_version.h>
 #include <src/util/mkl_ext.h>
 #endif
 
@@ -36,7 +37,7 @@ namespace bagel {
 void dcsrmm_(const char *transa, const int m, const int n, const int k, const double alpha, const double* adata,
              const int* acols, const int* arind, const double* b, const int ldb, const double beta,
              double* c, const int ldc) {
-#ifdef HAVE_MKL_H
+#if defined(HAVE_MKL_H) && (!defined(__INTEL_MKL__) || __INTEL_MKL__ < 2024)
   mkl_dcsrmm_(transa, m, n, k, alpha, adata, acols, arind, b, ldb, beta, c, ldc);
 #else
   if (strcmp(transa, "N") != 0) throw logic_error("Only \"N\" case implemented for dcsrmm_");
