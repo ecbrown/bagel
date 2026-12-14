@@ -27,6 +27,7 @@
 
 #include <src/ci/zfci/zharrison.h>
 #include <src/multi/casscf/rotfile.h>
+#include <src/wfn/gasspec.h>
 #include <src/util/muffle.h>
 
 namespace bagel {
@@ -58,6 +59,8 @@ class ZCASSCF : public Method, public std::enable_shared_from_this<ZCASSCF> {
     bool restart_cas_;
 
     int nstate_;
+    std::shared_ptr<const GASSpec> gas_;
+    std::vector<double> state_weights_;
 
     int max_iter_;
     int max_micro_iter_;
@@ -125,6 +128,9 @@ class ZCASSCF : public Method, public std::enable_shared_from_this<ZCASSCF> {
     double energy(const int i) const { return energy_.at(i); }
     std::vector<double> energy() const { return energy_; }
 
+    bool has_inter_gas_aa() const { return gas_ && gas_->ngas() > 1 && nact_ > 1; }
+    std::shared_ptr<const GASSpec> gas() const { return gas_; }
+    const std::vector<double>& state_weights() const { return state_weights_; }
     std::shared_ptr<const ZHarrison> fci() const { return fci_; }
     std::shared_ptr<const ZCoeff_Block> coeff() const { return coeff_; }
 };

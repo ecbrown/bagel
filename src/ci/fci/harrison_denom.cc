@@ -63,6 +63,18 @@ void HarrisonZarrabian::const_denom() {
   }
 
   tasks.compute();
+  if (gas_) {
+    const auto& astr = det()->string_bits_a();
+    const auto& bstr = det()->string_bits_b();
+    const size_t lb = bstr.size();
+    double* dptr = denom_->data();
+    for (size_t ia = 0; ia < astr.size(); ++ia) {
+      for (size_t ib = 0; ib < lb; ++ib) {
+        if (!gas_->allowed(astr[ia], bstr[ib]))
+          dptr[ia * lb + ib] = 1.0e12;
+      }
+    }
+  }
   denom_t.tick_print("denom");
 }
 

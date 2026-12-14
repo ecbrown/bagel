@@ -1,0 +1,30 @@
+{ "bagel" : [
+
+{
+  "title" : "molecule",
+  "basis" : "svp",
+  "df_basis" : "svp-jkfit",
+  "angstrom" : true,
+  "geometry" : [
+    { "atom" : "Li", "xyz" : [ 0.000000, 0.000000, 0.000000 ] },
+    { "atom" : "H",  "xyz" : [ 0.000000, 0.000000, 1.595000 ] }
+  ]
+},
+
+{
+  "title" : "sagasscf",
+  "algorithm" : "second",
+  "nclosed" : 1,
+  "nact" : 5,
+  "state" : [2],
+  "weights" : [0.5, 0.5],
+  "gas_cumulative" : true,
+  "gas" : [
+    { "norb" : 2, "min_e" : 1, "max_e" : 2 },
+    { "norb" : 3, "min_e" : 2, "max_e" : 2 }
+  ],
+  "thresh" : 1.0e-7,
+  "maxiter" : 50
+}
+
+] }

@@ -31,6 +31,7 @@
 #define __BAGEL_CASSCF_CASSCF_H
 
 #include <src/wfn/reference.h>
+#include <src/wfn/gasspec.h>
 #include <src/util/muffle.h>
 #include <src/ci/fci/distfci.h>
 #include <src/ci/fci/knowles.h>
@@ -93,6 +94,7 @@ class CASSCF : public Method, public std::enable_shared_from_this<CASSCF> {
     std::string external_rdm_;
     std::shared_ptr<FCI_algorithms> fci_algorithm_;
     std::shared_ptr<FCI_base> fci_;
+    std::shared_ptr<const GASSpec> gas_;
     void print_header() const;
     void print_iteration(const int iter, const std::vector<double>& energy, const double error, const double time) const;
     void common_init();
@@ -129,6 +131,7 @@ class CASSCF : public Method, public std::enable_shared_from_this<CASSCF> {
     virtual std::shared_ptr<const Reference> conv_to_ref() const override;
 
     std::shared_ptr<FCI_base> fci() { return fci_; }
+    std::shared_ptr<const GASSpec> gas() const { return gas_; }
 
     // functions to retrieve protected members
     int nocc() const { return nocc_; }

@@ -29,29 +29,32 @@ using namespace bagel;
 
 
 template<typename DataType>
-RotationMatrix<DataType>::RotationMatrix(const int iclos, const int iact, const int ivirt)
-  : nclosed_(iclos), nact_(iact), nvirt_(ivirt), size_(iclos*iact+iclos*ivirt+iact*ivirt), data_(new DataType[size_]) {
+RotationMatrix<DataType>::RotationMatrix(const int iclos, const int iact, const int ivirt, const bool has_aa)
+  : nclosed_(iclos), nact_(iact), nvirt_(ivirt), has_aa_(has_aa),
+    size_(iclos*iact + iclos*ivirt + iact*ivirt + (has_aa ? iact*iact : 0)), data_(new DataType[size_]) {
   zero();
 }
 
 
 template<typename DataType>
 RotationMatrix<DataType>::RotationMatrix(const RotationMatrix& o)
-  : nclosed_(o.nclosed_), nact_(o.nact_), nvirt_(o.nvirt_), size_(o.size_), data_(new DataType[o.size_]) {
+  : nclosed_(o.nclosed_), nact_(o.nact_), nvirt_(o.nvirt_), has_aa_(o.has_aa_), size_(o.size_), data_(new DataType[o.size_]) {
   *this = o;
 }
 
 
 template<typename DataType>
 RotationMatrix<DataType>::RotationMatrix(shared_ptr<const RotationMatrix> o)
-  : nclosed_(o->nclosed_), nact_(o->nact_), nvirt_(o->nvirt_), size_(o->size_), data_(new DataType[o->size_]) {
+  : nclosed_(o->nclosed_), nact_(o->nact_), nvirt_(o->nvirt_), has_aa_(o->has_aa_), size_(o->size_), data_(new DataType[o->size_]) {
   *this = *o;
 }
 
 
 template<typename DataType>
-RotationMatrix<DataType>::RotationMatrix(shared_ptr<const Matrix_base<DataType>> o, const int iclos, const int iact, const int ivirt)
-  : nclosed_(iclos), nact_(iact), nvirt_(ivirt), size_(iclos*iact+iclos*ivirt+iact*ivirt), data_(new DataType[size_]) {
+RotationMatrix<DataType>::RotationMatrix(shared_ptr<const Matrix_base<DataType>> o, const int iclos, const int iact, const int ivirt, const bool has_aa)
+  : nclosed_(iclos), nact_(iact), nvirt_(ivirt), has_aa_(has_aa),
+    size_(iclos*iact + iclos*ivirt + iact*ivirt + (has_aa ? iact*iact : 0)), data_(new DataType[size_]) {
+  zero();
   const int nocc = nclosed_ + nact_;
   for (int i = 0; i != nact_; ++i) {
     for (int j = 0; j != nvirt_;   ++j) {
@@ -59,6 +62,10 @@ RotationMatrix<DataType>::RotationMatrix(shared_ptr<const Matrix_base<DataType>>
     }
     for (int j = 0; j != nclosed_; ++j) {
       ele_ca(j, i) = o->element(i+nclosed_, j);
+    }
+    if (has_aa_) {
+      for (int j = i + 1; j < nact_; ++j)
+        ele_aa(j, i) = o->element(j+nclosed_, i+nclosed_);
     }
   }
   for (int i = 0; i != nclosed_; ++i) {
@@ -71,7 +78,7 @@ RotationMatrix<DataType>::RotationMatrix(shared_ptr<const Matrix_base<DataType>>
 
 template<typename DataType>
 shared_ptr<RotationMatrix<DataType>> RotationMatrix<DataType>::clone() const {
-  return make_shared<RotationMatrix<DataType>>(nclosed_, nact_, nvirt_);
+  return make_shared<RotationMatrix<DataType>>(nclosed_, nact_, nvirt_, has_aa_);
 }
 
 
@@ -203,6 +210,32 @@ void RotationMatrix<DataType>::ax_plus_y_vc(const DataType a, const ViewType mat
 
 
 template<typename DataType>
+void RotationMatrix<DataType>::ax_plus_y_aa(const DataType a, const ViewType mat) {
+  assert(has_aa_ && mat.ndim() == nact_ && mat.mdim() == nact_);
+  for (int u = 0; u < nact_; ++u)
+    for (int t = u + 1; t < nact_; ++t)
+      ele_aa(t, u) += a * mat(t, u);
+}
+
+
+template<typename DataType>
+shared_ptr<typename std::conditional<std::is_same<DataType,double>::value, Matrix, ZMatrix>::type>
+  RotationMatrix<DataType>::aa_mat() const {
+  auto out = make_shared<MatType>(nact_, nact_);
+  if (has_aa_) {
+    for (int u = 0; u < nact_; ++u) {
+      for (int t = u + 1; t < nact_; ++t) {
+        const DataType v = ele_aa(t, u);
+        out->element(t, u) = v;
+        out->element(u, t) = -detail::conj(v);
+      }
+    }
+  }
+  return out;
+}
+
+
+template<typename DataType>
 shared_ptr<typename std::conditional<std::is_same<DataType,double>::value, Matrix, ZMatrix>::type>
   RotationMatrix<DataType>::ca_mat() const {
   auto out = make_shared<MatType>(nclosed_, nact_);
@@ -252,6 +285,11 @@ shared_ptr<typename std::conditional<std::is_same<DataType,double>::value, Matri
       out->element(j+nocc, i) = ele_vc(j, i);
     }
   }
+  if (has_aa_) {
+    for (int u = 0; u != nact_; ++u)
+      for (int t = u + 1; t < nact_; ++t)
+        out->element(nclosed_ + t, nclosed_ + u) = ele_aa(t, u);
+  }
   for (int i = 0; i != nbasis; ++i) {
     for (int j = 0; j <= i; ++j) {
       out->element(j, i) = - detail::conj(out->element(i, j));
@@ -281,6 +319,11 @@ shared_ptr<typename std::conditional<std::is_same<DataType,double>::value, Matri
     for (int j = 0; j != nvirt_;   ++j) {
       out->element(j+nocc, i) = ele_vc(j, i);
     }
+  }
+  if (has_aa_) {
+    for (int u = 0; u != nact_; ++u)
+      for (int t = u + 1; t < nact_; ++t)
+        out->element(nclosed_ + t, nclosed_ + u) = ele_aa(t, u);
   }
   for (int i = 0; i != nbasis; ++i) {
     for (int j = 0; j <= i; ++j) {

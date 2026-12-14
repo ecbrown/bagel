@@ -38,6 +38,9 @@ class CASSecond : public CASSCF {
     // convergence threshold for micro iteration relative to stepsize
     double thresh_microstep_;
 
+    bool has_inter_gas_aa() const { return gas_ && gas_->has_inter_gas_rotations(); }
+    void impose_gas_mask(std::shared_ptr<RotFile> o) const;
+
     // compute orbital gradient
     std::shared_ptr<RotFile> compute_gradient(std::shared_ptr<const Matrix> cfock, std::shared_ptr<const Matrix> afock, std::shared_ptr<const Matrix> qxr) const;
     // compute exact diagonal Hessian

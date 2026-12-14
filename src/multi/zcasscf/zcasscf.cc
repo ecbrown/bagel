@@ -153,10 +153,17 @@ void ZCASSCF::init() {
     cout << "      Due to linear dependency, " << idel << (idel==1 ? " function is" : " functions are") << " omitted" << endl;
 
   muffle_ = make_shared<Muffle>("casscf.log");
-  // CASSCF methods should have FCI member. Inserting "ncore" and "norb" keyword for closed and active orbitals.
   if (nact_)
     fci_ = make_shared<RelFCI>(idata_, geom_, ref_, nclosed_, nact_, coeff_, /*store*/true);
   nstate_ = nact_ ? fci_->nstate() : 1;
+  if (nact_) {
+    const int nact_elec = geom_->nele() - charge_ - nclosed_*2;
+    gas_ = GASSpec::from_ptree(idata_, nact_, nact_elec, nstate_);
+    if (gas_)
+      gas_->print_summary();
+  }
+  if (idata_->get_child_optional("weights"))
+    state_weights_ = GASSpec::parse_weights(idata_, nstate_);
   energy_.resize(nstate_);
   muffle_->unmute();
   cout << "    * nstate   : " << setw(6) << nstate_ << endl << endl;
@@ -195,6 +202,8 @@ shared_ptr<const Reference> ZCASSCF::conv_to_ref_(const bool kramers) const {
   ref->set_eigB(eigB_);
   ref->set_occup(occup_);
   ref->set_occupB(occupB_);
+  if (gas_) ref->set_gas(gas_);
+  if (!state_weights_.empty()) ref->set_state_weights(state_weights_);
   return ref;
 }
 
@@ -288,20 +297,62 @@ tuple<shared_ptr<const ZCoeff_Block>,VectorB,VectorB,VectorB,VectorB> ZCASSCF::s
       copy_n(tmp.data(), nclosed_, eA.data());
     }
     if (nact_ && canonical_) {
-      VectorB tmp(acoeff.mdim());
-      QuatMatrix afock = acoeff % fock * acoeff;
-      afock.diagonalize(tmp);
-      trans.copy_block(nclosed_*2, nclosed_*2, nact_*2, nact_*2, afock);
-      copy_n(tmp.data(), tmp.size(), eA.data()+nclosed_);
+      if (has_inter_gas_aa()) {
+        for (const auto& rg : gas_->ranges()) {
+          const int g0 = rg.first;
+          const int ng = rg.second - g0;
+          if (ng <= 0) continue;
+          ZMatrix acoef_g(acoeff.ndim(), ng*2);
+          acoef_g.copy_block(0, 0,  acoeff.ndim(), ng, coeff_->slice(nclosed_*2+g0, nclosed_*2+rg.second));
+          acoef_g.copy_block(0, ng, acoeff.ndim(), ng, coeff_->slice(nclosed_*2+nact_+g0, nclosed_*2+nact_+rg.second));
+          VectorB tmp(ng*2);
+          QuatMatrix afock = acoef_g % fock * acoef_g;
+          afock.diagonalize(tmp);
+          trans.copy_block(nclosed_*2+g0,       nclosed_*2+g0,       ng, ng, afock.get_submatrix(0,  0,  ng, ng));
+          trans.copy_block(nclosed_*2+nact_+g0, nclosed_*2+g0,       ng, ng, afock.get_submatrix(ng, 0,  ng, ng));
+          trans.copy_block(nclosed_*2+g0,       nclosed_*2+nact_+g0, ng, ng, afock.get_submatrix(0,  ng, ng, ng));
+          trans.copy_block(nclosed_*2+nact_+g0, nclosed_*2+nact_+g0, ng, ng, afock.get_submatrix(ng, ng, ng, ng));
+          copy_n(tmp.data(), ng, eA.data()+nclosed_+g0);
+        }
+      } else {
+        VectorB tmp(acoeff.mdim());
+        QuatMatrix afock = acoeff % fock * acoeff;
+        afock.diagonalize(tmp);
+        trans.copy_block(nclosed_*2, nclosed_*2, nact_*2, nact_*2, afock);
+        copy_n(tmp.data(), tmp.size(), eA.data()+nclosed_);
+      }
     } else if (nact_) {
-      VectorB tmp(acoeff.mdim());
-      QuatMatrix rdm1(*fci_->rdm1_av());
-      rdm1.scale(-1.0);
-      rdm1.add_diag(1.0);
-      rdm1.diagonalize(tmp);
-      for (int i = 0; i != nact_; ++i) {
-        oA[i+nclosed_] = 1.0-tmp[i];
-        oB[i+nclosed_] = 1.0-tmp[i];
+      if (has_inter_gas_aa()) {
+        const ZMatrix& rdm = *fci_->rdm1_av();
+        for (const auto& rg : gas_->ranges()) {
+          const int g0 = rg.first;
+          const int ng = rg.second - g0;
+          if (ng <= 0) continue;
+          ZMatrix sub(ng*2, ng*2);
+          sub.copy_block(0,  0,  ng, ng, rdm.get_submatrix(g0,       g0,       ng, ng));
+          sub.copy_block(ng, 0,  ng, ng, rdm.get_submatrix(nact_+g0, g0,       ng, ng));
+          sub.copy_block(0,  ng, ng, ng, rdm.get_submatrix(g0,       nact_+g0, ng, ng));
+          sub.copy_block(ng, ng, ng, ng, rdm.get_submatrix(nact_+g0, nact_+g0, ng, ng));
+          sub.scale(-1.0);
+          sub.add_diag(1.0);
+          VectorB tmp(ng*2);
+          QuatMatrix qsub(sub);
+          qsub.diagonalize(tmp);
+          for (int i = 0; i != ng; ++i) {
+            oA[i+nclosed_+g0] = 1.0 - tmp[i];
+            oB[i+nclosed_+g0] = 1.0 - tmp[i];
+          }
+        }
+      } else {
+        VectorB tmp(acoeff.mdim());
+        QuatMatrix rdm1(*fci_->rdm1_av());
+        rdm1.scale(-1.0);
+        rdm1.add_diag(1.0);
+        rdm1.diagonalize(tmp);
+        for (int i = 0; i != nact_; ++i) {
+          oA[i+nclosed_] = 1.0-tmp[i];
+          oB[i+nclosed_] = 1.0-tmp[i];
+        }
       }
     }
     VectorB tmp(vcoeff.mdim());
@@ -327,23 +378,67 @@ tuple<shared_ptr<const ZCoeff_Block>,VectorB,VectorB,VectorB,VectorB> ZCASSCF::s
       }
     }
     if (nact_ && canonical_) {
-      VectorB tmp(acoeff.mdim());
-      ZMatrix afock = acoeff % fock * acoeff;
-      afock.diagonalize(tmp);
-      trans.copy_block(nclosed_*2, nclosed_*2, nact_*2, nact_*2, afock);
-      for (int i = 0; i != tmp.size()/2; ++i) {
-        eA[i+nclosed_] = tmp(i*2);
-        eB[i+nclosed_] = tmp(i*2+1);
+      if (has_inter_gas_aa()) {
+        for (const auto& rg : gas_->ranges()) {
+          const int g0 = rg.first;
+          const int ng = rg.second - g0;
+          if (ng <= 0) continue;
+          ZMatrix acoef_g(acoeff.ndim(), ng*2);
+          acoef_g.copy_block(0, 0,  acoeff.ndim(), ng, coeff_->slice(nclosed_*2+g0, nclosed_*2+rg.second));
+          acoef_g.copy_block(0, ng, acoeff.ndim(), ng, coeff_->slice(nclosed_*2+nact_+g0, nclosed_*2+nact_+rg.second));
+          VectorB tmp(ng*2);
+          ZMatrix afock = acoef_g % fock * acoef_g;
+          afock.diagonalize(tmp);
+          for (int i = 0; i != ng; ++i) {
+            eA[i+nclosed_+g0] = tmp(i*2);
+            eB[i+nclosed_+g0] = tmp(i*2+1);
+            trans.copy_block(nclosed_+nclosed_+g0,       nclosed_+nclosed_+g0+i,       ng, 1, afock.get_submatrix(0,  i*2,   ng, 1));
+            trans.copy_block(nclosed_+nclosed_+nact_+g0, nclosed_+nclosed_+g0+i,       ng, 1, afock.get_submatrix(ng, i*2,   ng, 1));
+            trans.copy_block(nclosed_+nclosed_+g0,       nclosed_+nclosed_+nact_+g0+i, ng, 1, afock.get_submatrix(0,  i*2+1, ng, 1));
+            trans.copy_block(nclosed_+nclosed_+nact_+g0, nclosed_+nclosed_+nact_+g0+i, ng, 1, afock.get_submatrix(ng, i*2+1, ng, 1));
+          }
+        }
+      } else {
+        VectorB tmp(acoeff.mdim());
+        ZMatrix afock = acoeff % fock * acoeff;
+        afock.diagonalize(tmp);
+        trans.copy_block(nclosed_*2, nclosed_*2, nact_*2, nact_*2, afock);
+        for (int i = 0; i != tmp.size()/2; ++i) {
+          eA[i+nclosed_] = tmp(i*2);
+          eB[i+nclosed_] = tmp(i*2+1);
+        }
       }
     } else if (nact_) {
-      VectorB tmp(acoeff.mdim());
-      ZMatrix rdm1(*fci_->rdm1_av());
-      rdm1.scale(-1.0);
-      rdm1.add_diag(1.0);
-      rdm1.diagonalize(tmp);
-      for (int i = 0; i != nact_; ++i) {
-        oA[i+nclosed_] = 1.0-tmp[i*2];
-        oB[i+nclosed_] = 1.0-tmp[i*2+1];
+      if (has_inter_gas_aa()) {
+        const ZMatrix& rdm = *fci_->rdm1_av();
+        for (const auto& rg : gas_->ranges()) {
+          const int g0 = rg.first;
+          const int ng = rg.second - g0;
+          if (ng <= 0) continue;
+          ZMatrix sub(ng*2, ng*2);
+          sub.copy_block(0,  0,  ng, ng, rdm.get_submatrix(g0,       g0,       ng, ng));
+          sub.copy_block(ng, 0,  ng, ng, rdm.get_submatrix(nact_+g0, g0,       ng, ng));
+          sub.copy_block(0,  ng, ng, ng, rdm.get_submatrix(g0,       nact_+g0, ng, ng));
+          sub.copy_block(ng, ng, ng, ng, rdm.get_submatrix(nact_+g0, nact_+g0, ng, ng));
+          sub.scale(-1.0);
+          sub.add_diag(1.0);
+          VectorB tmp(ng*2);
+          sub.diagonalize(tmp);
+          for (int i = 0; i != ng; ++i) {
+            oA[i+nclosed_+g0] = 1.0 - tmp[i*2];
+            oB[i+nclosed_+g0] = 1.0 - tmp[i*2+1];
+          }
+        }
+      } else {
+        VectorB tmp(acoeff.mdim());
+        ZMatrix rdm1(*fci_->rdm1_av());
+        rdm1.scale(-1.0);
+        rdm1.add_diag(1.0);
+        rdm1.diagonalize(tmp);
+        for (int i = 0; i != nact_; ++i) {
+          oA[i+nclosed_] = 1.0-tmp[i*2];
+          oB[i+nclosed_] = 1.0-tmp[i*2+1];
+        }
       }
     }
     VectorB tmp(vcoeff.mdim());

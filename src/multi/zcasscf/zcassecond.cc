@@ -238,6 +238,21 @@ void ZCASSecond::impose_symmetry(shared_ptr<ZRotFile> o) const {
       o->ele_ca(j, i+nact_) = - conj(o->ele_ca(j+nclosed_, i));
     }
   }
+  if (o->has_aa()) {
+    for (int u = 0; u != nact_; ++u) {
+      for (int t = u + 1; t < nact_; ++t) {
+        o->ele_aa(t, u) = (o->ele_aa(t, u) + conj(o->ele_aa(t+nact_, u+nact_))) * 0.5;
+        o->ele_aa(t+nact_, u+nact_) = conj(o->ele_aa(t, u));
+      }
+    }
+    for (int u = 0; u != nact_; ++u) {
+      for (int t = u; t < nact_; ++t) {
+        o->ele_aa(t+nact_, u) = (o->ele_aa(t+nact_, u) + o->ele_aa(u+nact_, t)) * 0.5;
+        o->ele_aa(u+nact_, t) = o->ele_aa(t+nact_, u);
+      }
+    }
+    impose_gas_mask(o);
+  }
 }
 
 

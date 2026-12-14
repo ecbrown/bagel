@@ -52,10 +52,14 @@ shared_ptr<Dvec> HarrisonZarrabian::form_sigma(shared_ptr<const Dvec> ccvec, sha
   auto d = make_shared<Dvec>(int_det, ij);
   auto e = make_shared<Dvec>(int_det, ij);
 
+  auto masked_cc = gas_ ? ccvec->copy() : nullptr;
+  if (masked_cc) apply_gas_mask(masked_cc);
+  const auto& src_cc = masked_cc ? masked_cc : ccvec;
+
   for (int istate = 0; istate != nstate_; ++istate) {
     Timer pdebug(3);
     if (conv[istate]) continue;
-    shared_ptr<const Civec> cc = ccvec->data(istate);
+    shared_ptr<const Civec> cc = src_cc->data(istate);
     shared_ptr<Civec> sigma = sigmavec->data(istate);
 
     // (taskaa)
@@ -78,6 +82,8 @@ shared_ptr<Dvec> HarrisonZarrabian::form_sigma(shared_ptr<const Dvec> ccvec, sha
 
     sigma_2ab_3(sigma, e);
     pdebug.tick_print("task2ab-3");
+
+    if (gas_) apply_gas_mask(sigma);
   }
 
   return sigmavec;

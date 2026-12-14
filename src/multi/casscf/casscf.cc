@@ -120,9 +120,6 @@ void CASSCF::common_init() {
 
   // nact from the input.
   nact_ = idata_->get<int>("nact", 0);
-  // FCI algorithm
-  auto fci_algo = idata_->get<string>("fci_algorithm", ((nact_ > 9) && (mpi__->size() >= 8)) ? "parallel" : "knowles");
-  fci_algorithm_ = make_shared<FCI_algorithms>(fci_algo);
 
   // nclosed from the input. If not present, full core space is generated.
   nclosed_ = idata_->get<int>("nclosed", -1);
@@ -133,6 +130,15 @@ void CASSCF::common_init() {
     nclosed_ = geom_->num_count_ncore_only() / 2;
   }
   nocc_ = nclosed_ + nact_;
+
+  const int nact_elec = nele - 2 * nclosed_;
+  gas_ = GASSpec::from_ptree(idata_, nact_, nact_elec, nstate_);
+
+  // FCI algorithm (Harrison-Zarrabian required for GAS determinant projection)
+  auto fci_algo = idata_->get<string>("fci_algorithm", gas_ ? "harrison" : (((nact_ > 9) && (mpi__->size() >= 8)) ? "parallel" : "knowles"));
+  if (gas_ && fci_algo != "harrison" && fci_algo != "hz" && fci_algo != "harrison-zarrabian")
+    fci_algo = "harrison";
+  fci_algorithm_ = make_shared<FCI_algorithms>(fci_algo);
 
   nmo_ = coeff_->mdim();
   nvirt_ = nmo_ - nocc_;
@@ -260,10 +266,23 @@ tuple<shared_ptr<const Coeff>,VectorB,VectorB> CASSCF::semi_canonical_orb() cons
   }
   if (nact_ && canonical_) {
     Matrix afock = acoeff % fock * acoeff;
-    VectorB tmp(nact_);
-    afock.diagonalize(tmp);
-    trans.copy_block(nclosed_, nclosed_, nact_, nact_, afock);
-    copy_n(tmp.data(), nact_, eig.data()+nclosed_); 
+    if (gas_ && gas_->ngas() > 1) {
+      for (const auto& rg : gas_->ranges()) {
+        const int ng = rg.second - rg.first;
+        if (ng > 0) {
+          Matrix sub = *afock.get_submatrix(rg.first, rg.first, ng, ng);
+          VectorB tmp(ng);
+          sub.diagonalize(tmp);
+          trans.copy_block(nclosed_ + rg.first, nclosed_ + rg.first, ng, ng, sub);
+          copy_n(tmp.data(), ng, eig.data() + nclosed_ + rg.first);
+        }
+      }
+    } else {
+      VectorB tmp(nact_);
+      afock.diagonalize(tmp);
+      trans.copy_block(nclosed_, nclosed_, nact_, nact_, afock);
+      copy_n(tmp.data(), nact_, eig.data()+nclosed_);
+    }
   }
   {
     Matrix vfock = vcoeff % fock * vcoeff;
@@ -310,5 +329,7 @@ shared_ptr<const Reference> CASSCF::conv_to_ref() const {
                                            fci_->rdm1(), fci_->rdm2(), fci_->rdm1_av(), fci_->rdm2_av(), fci_->conv_to_ciwfn());
   ref->set_eig(eig_);
   ref->set_occup(occup_);
+  if (gas_) ref->set_gas(gas_);
+  if (fci_) ref->set_state_weights(fci_->weights());
   return ref;
 }

@@ -31,6 +31,7 @@
 #include <src/util/kramers.h>
 #include <src/util/math/davidson.h>
 #include <src/wfn/method.h>
+#include <src/wfn/gasspec.h>
 #include <src/wfn/relreference.h>
 #include <src/ci/zfci/zmofile.h>
 #include <src/ci/zfci/reldvec.h>
@@ -57,6 +58,8 @@ class ZHarrison : public Method {
     // number of states
     int nstate_;
     std::vector<int> states_;
+    std::vector<double> weight_;
+    std::shared_ptr<const GASSpec> gas_;
 
     // dump integrals and quit
     bool only_ints_;
@@ -106,7 +109,7 @@ class ZHarrison : public Method {
     void save(Archive& ar, const unsigned int) const {
       ar << boost::serialization::base_object<Method>(*this);
       ar << max_iter_ << davidson_subspace_ << thresh_ << print_thresh_ << nele_ << ncore_ << norb_ << charge_
-         << nstate_ << states_ << energy_ << cc_ << space_ << int_space_ << denom_ << rdm1_ << rdm2_ << rdm1_av_ << rdm2_av_ << davidson_
+         << nstate_ << states_ << weight_ << gas_ << energy_ << cc_ << space_ << int_space_ << denom_ << rdm1_ << rdm2_ << rdm1_av_ << rdm2_av_ << davidson_
          << store_half_ints_ << store_gaunt_half_ints_ << restart_ << restarted_;
       // for jop_
       std::shared_ptr<const ZCoeff_Block> coeff = jop_->coeff();
@@ -116,7 +119,7 @@ class ZHarrison : public Method {
     void load(Archive& ar, const unsigned int) {
       ar >> boost::serialization::base_object<Method>(*this);
       ar >> max_iter_ >> davidson_subspace_ >> thresh_ >> print_thresh_ >> nele_ >> ncore_ >> norb_ >> charge_
-         >> nstate_ >> states_ >> energy_ >> cc_ >> space_ >> int_space_ >> denom_ >> rdm1_ >> rdm2_ >> rdm1_av_ >> rdm2_av_ >> davidson_
+         >> nstate_ >> states_ >> weight_ >> gas_ >> energy_ >> cc_ >> space_ >> int_space_ >> denom_ >> rdm1_ >> rdm2_ >> rdm1_av_ >> rdm2_av_ >> davidson_
          >> store_half_ints_ >> store_gaunt_half_ints_ >> restart_ >> restarted_;
       std::shared_ptr<const ZCoeff_Block> coeff;
       ar >> coeff;
@@ -180,6 +183,9 @@ class ZHarrison : public Method {
               const int ncore, const int nocc, std::shared_ptr<const ZCoeff_Block> coeff_zcas, const bool store_c, const bool store_g);
 
     std::shared_ptr<RelZDvec> form_sigma(std::shared_ptr<const RelZDvec> c, std::shared_ptr<const ZMOFile> jop, const std::vector<int>& conv) const;
+    void apply_gas_mask(std::shared_ptr<RelZDvec> v) const;
+    std::shared_ptr<const GASSpec> gas() const { return gas_; }
+    const std::vector<double>& weights() const { return weight_; }
 
     virtual void update(std::shared_ptr<const ZCoeff_Block> coeff) = 0;
     virtual void compute() override;

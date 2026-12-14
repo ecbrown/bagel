@@ -74,6 +74,7 @@ void ZCASSecond_base::compute() {
     if (only_electrons)
       zero_positronic_elements(grad);
     impose_symmetry(grad);
+    impose_gas_mask(grad);
 
     // check gradient and break if converged
     const double gradient = grad->rms();
@@ -125,6 +126,7 @@ void ZCASSecond_base::compute() {
     // initial trial vector
     shared_ptr<ZRotFile> trot = apply_denom(grad, denom, 0.001, 1.0);
     impose_symmetry(trot);
+    impose_gas_mask(trot);
     trot->normalize();
 
     for (int miter = 0; miter != max_micro_iter_; ++miter) {
@@ -133,11 +135,13 @@ void ZCASSecond_base::compute() {
       if (only_electrons)
         zero_positronic_elements(sigma);
       impose_symmetry(sigma);
+      impose_gas_mask(sigma);
 
       shared_ptr<ZRotFile> residual;
       double lambda, epsilon, stepsize;
       tie(residual, lambda, epsilon, stepsize) = solver.compute_residual(trot, sigma);
       impose_symmetry(residual);
+      impose_gas_mask(residual);
       const double err = residual->norm() / lambda;
       muffle_->unmute();
       if (!miter) cout << endl;
@@ -152,6 +156,7 @@ void ZCASSecond_base::compute() {
 
       trot = apply_denom(residual, denom, -epsilon, 1.0/lambda);
       impose_symmetry(trot);
+      impose_gas_mask(trot);
       for (int i = 0; i != 10; ++i) {
         const double norm = solver.orthog(trot);
         if (norm > 0.25) break;
@@ -160,6 +165,7 @@ void ZCASSecond_base::compute() {
 
     shared_ptr<ZRotFile> sol = solver.civec();
     impose_symmetry(sol);
+    impose_gas_mask(sol);
 
     shared_ptr<ZMatrix> a = sol->unpack();
     a->scale(complex<double>(0.0,-1.0));
@@ -259,6 +265,7 @@ shared_ptr<ZRotFile> ZCASSecond_base::compute_hess_trial(shared_ptr<const ZRotFi
   shared_ptr<const ZMatrix> va = trot->va_mat();
   shared_ptr<const ZMatrix> ca = nclosed_ ? trot->ca_mat()->get_conjg() : nullptr; // CAUTION!
   shared_ptr<const ZMatrix> vc = nclosed_ ? trot->vc_mat() : nullptr;
+  shared_ptr<const ZMatrix> aa = has_inter_gas_aa() ? trot->aa_mat() : nullptr;
 
   shared_ptr<const ZMatrix> fcaa = cfock->get_submatrix(nclosed_*2, nclosed_*2, nact_*2, nact_*2);
   shared_ptr<const ZMatrix> faaa = afock->get_submatrix(nclosed_*2, nclosed_*2, nact_*2, nact_*2);
@@ -321,11 +328,17 @@ shared_ptr<ZRotFile> ZCASSecond_base::compute_hess_trial(shared_ptr<const ZRotFi
       sigma->ax_plus_y_vc(4.0, *vcoeff % gt * *ccoeff);
       sigma->ax_plus_y_va(4.0, *vcoeff % gt * *acoeff * rdm1);
       sigma->ax_plus_y_ca(-4.0, *ccoeff % gt * *acoeff * rdm1);
+      if (aa) {
+        const ZMatrix gaa = *acoeff % gt * *acoeff * rdm1;
+        sigma->ax_plus_y_aa(4.0, gaa - *gaa.transpose_conjg());
+      }
     }
   }
 
-  // g(t_va - t_ca)
+  // g(t_va - t_ca + t_aa)
   auto tcoeff = make_shared<ZMatrix>(nclosed_ ? (*vcoeff * *va - *ccoeff * *ca) : *vcoeff * *va);
+  if (aa)
+    *tcoeff += *acoeff * *aa;
   list<shared_ptr<RelDFHalf>> tmp;
   tie(tmp, ignore) = RelJop::compute_half(geom_, tcoeff, false, false);
   list<shared_ptr<const RelDFHalf>> halftac;
@@ -382,6 +395,12 @@ shared_ptr<ZRotFile> ZCASSecond_base::compute_hess_trial(shared_ptr<const ZRotFi
       shared_ptr<const ZMatrix> qpp = fullcta->form_2index(fullaaD, 1.0, false)->get_conjg();
       sigma->ax_plus_y_ca(-4.0, *qp + *qpp);
     }
+    if (aa) {
+      shared_ptr<const ZMatrix> qp  = fullaa->form_2index(fulltaD, 1.0, false)->get_conjg();
+      shared_ptr<const ZMatrix> qpp = fullta->form_2index(fullaaD, 1.0, false)->get_conjg();
+      const ZMatrix qresp = *qp + *qpp;
+      sigma->ax_plus_y_aa(4.0, qresp - *qresp.transpose_conjg());
+    }
   }
 
   // next 1-electron contribution...
@@ -410,14 +429,50 @@ shared_ptr<ZRotFile> ZCASSecond_base::compute_hess_trial(shared_ptr<const ZRotFi
     }
   }
 
+  if (aa) {
+    const int nmo2 = (nclosed_ + nact_ + nvirt_) * 2;
+    ZMatrix D_pad(nmo2, nmo2);
+    D_pad.copy_block(nclosed_*2, nclosed_*2, nact_*2, nact_*2, rdm1);
+    ZMatrix Q_pad(nmo2, nmo2);
+    Q_pad.copy_block(0, nclosed_*2, nmo2, nact_*2, *qxr);
+    const ZMatrix Q_sym = Q_pad + *Q_pad.transpose_conjg();
+    const ZMatrix S_act = *cfock * D_pad + D_pad * *cfock;
+
+    auto g1q = [&](const ZMatrix& K) -> ZMatrix {
+      ZMatrix g = (*cfock * K * D_pad) * 2.0 + (D_pad * K * *cfock) * 2.0
+                - K * S_act - S_act * K - K * Q_sym - Q_sym * K;
+      if (nclosed_) {
+        ZMatrix C_pad(nmo2, nmo2);
+        for (int ic = 0; ic < nclosed_*2; ++ic) C_pad(ic, ic) = 1.0;
+        const ZMatrix F_tot = *cfock + *afock;
+        const ZMatrix S_closed = F_tot * C_pad + C_pad * F_tot;
+        g += (F_tot * K * C_pad) * 2.0 + (C_pad * K * F_tot) * 2.0 - K * S_closed - S_closed * K;
+      }
+      return g;
+    };
+
+    const ZMatrix K_full = *trot->unpack();
+    const ZMatrix G_full = g1q(K_full);
+    sigma->ax_plus_y_aa(2.0, *G_full.get_submatrix(nclosed_*2, nclosed_*2, nact_*2, nact_*2));
+
+    ZMatrix K_aa_only(nmo2, nmo2);
+    K_aa_only.copy_block(nclosed_*2, nclosed_*2, nact_*2, nact_*2, *aa);
+    const ZMatrix G_aa = g1q(K_aa_only);
+    if (nvirt_)
+      sigma->ax_plus_y_va(2.0, *G_aa.get_submatrix(nocc_*2, nclosed_*2, nvirt_*2, nact_*2));
+    if (nclosed_)
+      sigma->ax_plus_y_ca(-2.0, *G_aa.get_submatrix(0, nclosed_*2, nclosed_*2, nact_*2));
+  }
+
   blas::conj_n(sigma->ptr_ca(), nclosed_*nact_*4);
   sigma->scale(0.5);
+  impose_gas_mask(sigma);
   return sigma;
 }
 
 
 shared_ptr<ZRotFile> ZCASSecond_base::compute_gradient(shared_ptr<const ZMatrix> cfock, shared_ptr<const ZMatrix> afock, shared_ptr<const ZMatrix> qxr) const {
-  auto sigma = make_shared<ZRotFile>(nclosed_*2, nact_*2, nvirt_*2);
+  auto sigma = make_shared<ZRotFile>(nclosed_*2, nact_*2, nvirt_*2, has_inter_gas_aa());
   shared_ptr<const ZMatrix> rdm1 = fci_->rdm1_av();
   if (nvirt_ && nclosed_) {
     complex<double>* target = sigma->ptr_vc();
@@ -448,14 +503,23 @@ shared_ptr<ZRotFile> ZCASSecond_base::compute_gradient(shared_ptr<const ZMatrix>
     // "T" effectively makes complex conjugate of cfock
     zgemm3m_("T", "N", nclosed_*2, nact_*2, nact_*2, -1.0, cfock->element_ptr(nclosed_*2, 0), cfock->ndim(), rdm1->data(), rdm1->ndim(), 1.0, sigma->ptr_ca(), nclosed_*2);
   }
+  if (has_inter_gas_aa()) {
+    const ZMatrix rdm1c = *rdm1->get_conjg();
+    const ZMatrix fgen = *cfock->get_submatrix(nclosed_*2, nclosed_*2, nact_*2, nact_*2) * rdm1c + *qxr->cut(nclosed_*2, nocc_*2);
+    for (int u = 0; u < nact_*2; ++u)
+      for (int t = u + 1; t < nact_*2; ++t)
+        if (!gas_->same_gas(t % nact_, u % nact_))
+          sigma->ele_aa(t, u) = fgen(t, u) - conj(fgen(u, t));
+  }
   *sigma *= 2.0;
+  impose_gas_mask(sigma);
   return sigma;
 }
 
 
 // TODO this is an approximate denominator. We will replace this with exact diagonal.
 shared_ptr<ZRotFile> ZCASSecond_base::compute_denom(shared_ptr<const ZMatrix> cfock, shared_ptr<const ZMatrix> afock, shared_ptr<const ZMatrix> qxr, shared_ptr<const ZMatrix> rdm1) const {
-  auto out = make_shared<ZRotFile>(nclosed_*2, nact_*2, nvirt_*2);
+  auto out = make_shared<ZRotFile>(nclosed_*2, nact_*2, nvirt_*2, has_inter_gas_aa());
   auto cfockd = make_shared<ZMatrix>(*cfock->get_submatrix(nclosed_*2, nclosed_*2, nact_*2, nact_*2) * *rdm1->get_conjg());
 
   // ia part (4.7a)
@@ -488,25 +552,80 @@ shared_ptr<ZRotFile> ZCASSecond_base::compute_denom(shared_ptr<const ZMatrix> cf
     }
   }
 
+  // aa part (inter-GAS active-active)
+  if (has_inter_gas_aa()) {
+    const ZMatrix fcaa = *cfock->get_submatrix(nclosed_*2, nclosed_*2, nact_*2, nact_*2);
+    const ZMatrix faaa = *afock->get_submatrix(nclosed_*2, nclosed_*2, nact_*2, nact_*2);
+    for (int u = 0; u < nact_*2; ++u) {
+      for (int t = u + 1; t < nact_*2; ++t) {
+        if (!gas_->same_gas(t % nact_, u % nact_)) {
+          const complex<double> d =
+              fcaa(t, t) * conj(rdm1->element(u, u)) + fcaa(u, u) * conj(rdm1->element(t, t))
+            - 2.0 * real(fcaa(t, u) * rdm1->element(u, t))
+            - cfockd->element(t, t) - cfockd->element(u, u)
+            + faaa(t, t) + faaa(u, u)
+            - qxr->element(t+nclosed_*2, t) - qxr->element(u+nclosed_*2, u);
+          out->ele_aa(t, u) = (abs(d) < 1.0e-4) ? complex<double>(1.0, 0.0) : d;
+        }
+      }
+    }
+  }
+
   const double thresh = 1.0e-15;
   for (int i = 0; i != out->size(); ++i)
     if (abs(out->data(i)) < thresh)
       out->data(i) = 1.0;
+  impose_gas_mask(out);
   return out;
 }
 
 
+void ZCASSecond_base::impose_gas_mask(shared_ptr<ZRotFile> o) const {
+  if (!has_inter_gas_aa() || !o || !o->has_aa()) return;
+  for (int u = 0; u < nact_*2; ++u)
+    for (int t = 0; t < nact_*2; ++t)
+      if (t <= u || gas_->same_gas(t % nact_, u % nact_))
+        o->ele_aa(t, u) = 0.0;
+}
+
+
 void ZCASSecond::trans_natorb() {
-  // first make natural orbitals
   shared_ptr<ZMatrix> rdm1 = fci_->rdm1_av();
   rdm1->scale(-1.0);
   rdm1->add_diag(1.0);
 
   VectorB occup(nact_*2);
-  auto natorb = make_shared<QuatMatrix>(*rdm1);
-  natorb->diagonalize(occup);
-  for (int i = 0; i != nact_; ++i)
-    occup[i] = 1.0-occup[i];
+  shared_ptr<QuatMatrix> natorb;
+  if (has_inter_gas_aa()) {
+    ZMatrix block_u(nact_*2, nact_*2);
+    for (const auto& rg : gas_->ranges()) {
+      const int g0 = rg.first;
+      const int ng = rg.second - g0;
+      if (ng <= 0) continue;
+      ZMatrix sub(ng*2, ng*2);
+      sub.copy_block(0,  0,  ng, ng, rdm1->get_submatrix(g0,       g0,       ng, ng));
+      sub.copy_block(ng, 0,  ng, ng, rdm1->get_submatrix(nact_+g0, g0,       ng, ng));
+      sub.copy_block(0,  ng, ng, ng, rdm1->get_submatrix(g0,       nact_+g0, ng, ng));
+      sub.copy_block(ng, ng, ng, ng, rdm1->get_submatrix(nact_+g0, nact_+g0, ng, ng));
+      VectorB sub_occ(ng*2);
+      QuatMatrix qsub(sub);
+      qsub.diagonalize(sub_occ);
+      block_u.copy_block(g0,       g0,       ng, ng, qsub.get_submatrix(0,  0,  ng, ng));
+      block_u.copy_block(nact_+g0, g0,       ng, ng, qsub.get_submatrix(ng, 0,  ng, ng));
+      block_u.copy_block(g0,       nact_+g0, ng, ng, qsub.get_submatrix(0,  ng, ng, ng));
+      block_u.copy_block(nact_+g0, nact_+g0, ng, ng, qsub.get_submatrix(ng, ng, ng, ng));
+      for (int i = 0; i != ng; ++i) {
+        occup[g0+i] = 1.0 - sub_occ[i];
+        occup[nact_+g0+i] = 1.0 - sub_occ[ng+i];
+      }
+    }
+    natorb = make_shared<QuatMatrix>(block_u);
+  } else {
+    natorb = make_shared<QuatMatrix>(*rdm1);
+    natorb->diagonalize(occup);
+    for (int i = 0; i != nact_; ++i)
+      occup[i] = 1.0-occup[i];
+  }
 
   // rotate RDMs stored in FCI object
   fci_->rotate_rdms(natorb);
@@ -527,24 +646,45 @@ void ZCASSecond::trans_natorb() {
 
 
 void ZCASSecond_London::trans_natorb() {
-  // first make natural orbitals
   shared_ptr<ZMatrix> natorb = fci_->rdm1_av();
   natorb->scale(-1.0);
   natorb->add_diag(1.0);
 
   VectorB occup(nact_*2);
-  natorb->diagonalize(occup);
-  for (int i = 0; i != nact_*2; ++i)
-    occup[i] = 1.0-occup[i];
-
-  // reorder the orbitals into the block format
-  shared_ptr<ZMatrix> trans = natorb->clone();
+  shared_ptr<ZMatrix> trans = make_shared<ZMatrix>(nact_*2, nact_*2);
   VectorB roccup(nact_*2);
-  for (int i = 0; i != nact_; ++i) {
-    copy_n(natorb->element_ptr(0, 2*i), nact_*2, trans->element_ptr(0, i));
-    copy_n(natorb->element_ptr(0, 2*i+1), nact_*2, trans->element_ptr(0, nact_+i));
-    roccup[i] = occup[2*i];
-    roccup[nact_+i] = occup[2*i+1];
+  if (has_inter_gas_aa()) {
+    for (const auto& rg : gas_->ranges()) {
+      const int g0 = rg.first;
+      const int ng = rg.second - g0;
+      if (ng <= 0) continue;
+      ZMatrix sub(ng*2, ng*2);
+      sub.copy_block(0,  0,  ng, ng, natorb->get_submatrix(g0,       g0,       ng, ng));
+      sub.copy_block(ng, 0,  ng, ng, natorb->get_submatrix(nact_+g0, g0,       ng, ng));
+      sub.copy_block(0,  ng, ng, ng, natorb->get_submatrix(g0,       nact_+g0, ng, ng));
+      sub.copy_block(ng, ng, ng, ng, natorb->get_submatrix(nact_+g0, nact_+g0, ng, ng));
+      VectorB sub_occ(ng*2);
+      sub.diagonalize(sub_occ);
+      for (int i = 0; i != ng; ++i) {
+        trans->copy_block(g0,       g0+i,       ng, 1, sub.get_submatrix(0,  2*i,   ng, 1));
+        trans->copy_block(nact_+g0, g0+i,       ng, 1, sub.get_submatrix(ng, 2*i,   ng, 1));
+        trans->copy_block(g0,       nact_+g0+i, ng, 1, sub.get_submatrix(0,  2*i+1, ng, 1));
+        trans->copy_block(nact_+g0, nact_+g0+i, ng, 1, sub.get_submatrix(ng, 2*i+1, ng, 1));
+        roccup[g0+i] = 1.0 - sub_occ[2*i];
+        roccup[nact_+g0+i] = 1.0 - sub_occ[2*i+1];
+      }
+    }
+  } else {
+    natorb->diagonalize(occup);
+    for (int i = 0; i != nact_*2; ++i)
+      occup[i] = 1.0-occup[i];
+
+    for (int i = 0; i != nact_; ++i) {
+      copy_n(natorb->element_ptr(0, 2*i), nact_*2, trans->element_ptr(0, i));
+      copy_n(natorb->element_ptr(0, 2*i+1), nact_*2, trans->element_ptr(0, nact_+i));
+      roccup[i] = occup[2*i];
+      roccup[nact_+i] = occup[2*i+1];
+    }
   }
 
   // rotate RDMs stored in FCI object

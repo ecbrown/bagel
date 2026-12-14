@@ -73,6 +73,10 @@ ZHarrison::ZHarrison(shared_ptr<const PTree> idat, shared_ptr<const Geometry> g,
     throw runtime_error("Number of active electrons is less than zero.");
 
   energy_.resize(nstate_);
+  weight_ = GASSpec::parse_weights(idata_, nstate_);
+  gas_ = GASSpec::from_ptree(idata_, norb_, nele_, nstate_);
+  if (gas_)
+    gas_->print_summary();
 
   cout << "  ------------------------------" << endl;
   cout << "  Spin-nonconserving complex FCI" << endl;
@@ -109,6 +113,7 @@ void ZHarrison::generate_guess(const int nelea, const int neleb, const int nstat
       // This can happen if all possible determinants are checked without finding nstate acceptable ones.
       if (alpha.count() + beta.count() != nele_)
         throw logic_error("ZFCI::generate_guess produced an invalid determinant.  Check the number of states being requested.");
+      if (gas_ && !gas_->allowed(alpha, beta)) continue;
 
       pair<bitset<nbit__>,bitset<nbit__>> config = spin_adapt ? make_pair(open_bit, alpha & beta) : it;
       if (find(done.begin(), done.end(), config) != done.end()) continue;
@@ -163,10 +168,10 @@ vector<pair<bitset<nbit__> , bitset<nbit__>>> ZHarrison::detseeds(const int ndet
 
   double* diter = denom_->find(cdet->nelea(), cdet->neleb())->data();
   for (auto& aiter : cdet->string_bits_a()) {
-    for (auto& biter : cdet->string_bits_b()) {
+    for (auto& ibit : cdet->string_bits_b()) {
       const double din = -(*diter);
-      if (tmp.begin()->first < din) {
-        tmp.emplace(din, make_pair(biter, aiter));
+      if ((!gas_ || gas_->allowed(aiter, ibit)) && tmp.begin()->first < din) {
+        tmp.emplace(din, make_pair(ibit, aiter));
         tmp.erase(tmp.begin());
       }
       ++diter;
@@ -226,6 +231,7 @@ void ZHarrison::compute() {
         offset += nstate;
       }
     }
+    if (gas_) apply_gas_mask(cc_);
     pdebug.tick_print("guess generation");
 
     // Davidson utility
@@ -289,6 +295,18 @@ void ZHarrison::compute() {
             target_array[i] = source_array[i] / min(en - denom_array[i], -0.1);
           }
         }
+        if (gas_) {
+          for (auto& ib : space_->detmap()) {
+            const auto& astr = ib.second->string_bits_a();
+            const auto& bstr = ib.second->string_bits_b();
+            const size_t lb = bstr.size();
+            complex<double>* ptr = ctmp->find(ib.second->nelea(), ib.second->neleb())->data();
+            for (size_t ia = 0; ia < astr.size(); ++ia)
+              for (size_t jb = 0; jb < lb; ++jb)
+                if (!gas_->allowed(astr[ia], bstr[jb]))
+                  ptr[ia * lb + jb] = 0.0;
+          }
+        }
         ctmp->normalize();
         cc_->set_data(ist, ctmp);
       }
@@ -325,6 +343,24 @@ shared_ptr<const RelCIWfn> ZHarrison::conv_to_ciwfn() const {
   return make_shared<RelCIWfn>(geom_, ncore_, norb_, nstate_, energy_, cc_, make_shared<PairType>(make_pair(space_, int_space_)));
 }
 
+
+void ZHarrison::apply_gas_mask(shared_ptr<RelZDvec> v) const {
+  if (!gas_ || !v) return;
+  for (auto& isp : space_->detmap()) {
+    shared_ptr<const Determinants> d = isp.second;
+    shared_ptr<ZDvec> dv = v->find(d->nelea(), d->neleb());
+    const auto& astr = d->string_bits_a();
+    const auto& bstr = d->string_bits_b();
+    const size_t lb = bstr.size();
+    for (int ist = 0; ist < dv->ij(); ++ist) {
+      complex<double>* ptr = dv->data(ist)->data();
+      for (size_t ia = 0; ia < astr.size(); ++ia)
+        for (size_t ib = 0; ib < lb; ++ib)
+          if (!gas_->allowed(astr[ia], bstr[ib]))
+            ptr[ia * lb + ib] = 0.0;
+    }
+  }
+}
 
 // Rotate RDMs using a given unitary matrix
 void ZHarrison::rotate_rdms(shared_ptr<const ZMatrix> trans) {

@@ -1,0 +1,32 @@
+{ "bagel" : [
+
+{
+  "title" : "molecule",
+  "basis" : "sto-3g",
+  "df_basis" : "tzvpp-jkfit",
+  "angstrom" : false,
+  "geometry" : [
+    { "atom" : "F", "xyz" : [ 0.000000, 0.000000, 1.732800 ] },
+    { "atom" : "H", "xyz" : [ 0.000000, 0.000000, 0.000000 ] }
+  ]
+},
+
+{
+  "title" : "zsagasscf",
+  "algorithm" : "second",
+  "nclosed" : 3,
+  "nact" : 3,
+  "state" : [2],
+  "weights" : [0.5, 0.5],
+  "gas_cumulative" : true,
+  "gas" : [
+    { "norb" : 2, "min_e" : 3, "max_e" : 4 },
+    { "norb" : 1, "min_e" : 4, "max_e" : 4 }
+  ],
+  "thresh" : 1.0e-6,
+  "thresh_micro" : 1.0e-7,
+  "thresh_fci" : 1.0e-8,
+  "maxiter" : 40
+}
+
+] }

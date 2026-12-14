@@ -27,6 +27,7 @@
 
 #include <src/ci/fci/mofile.h>
 #include <src/wfn/ciwfn.h>
+#include <src/wfn/gasspec.h>
 #include <src/wfn/method.h>
 #include <src/ci/fci/dvec.h>
 #include <src/ci/fci/distcivec.h>
@@ -67,6 +68,7 @@ class FCI_base : public Method {
     std::vector<double> weight_;
     std::shared_ptr<RDM<1>> rdm1_av_;
     std::shared_ptr<RDM<2>> rdm2_av_;
+    std::shared_ptr<const GASSpec> gas_;
 
     virtual void print_header() const = 0;
 
@@ -102,6 +104,9 @@ class FCI_base : public Method {
     int ncore() const { return ncore_; }
     double core_energy() const { return jop_->core_energy(); }
     double weight(const int i) const { return weight_.at(i); }
+    const std::vector<double>& weights() const { return weight_; }
+    std::shared_ptr<const GASSpec> gas() const { return gas_; }
+    void set_gas(std::shared_ptr<const GASSpec> g) { gas_ = g; }
 
     virtual void update(std::shared_ptr<const Matrix>) = 0;
 

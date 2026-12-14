@@ -486,13 +486,18 @@ void ZHarrison::compute_rdm12() {
     rdm1_av_ = make_shared<Kramers<2,ZRDM<1>>>();
     rdm2_av_ = make_shared<Kramers<4,ZRDM<2>>>();
     for (int istate = 0; istate != nstate_; ++istate) {
-      for (auto& i : *rdm1_[istate])
-        rdm1_av_->add(i.first, i.second);
-      for (auto& i : *rdm2_[istate])
-        rdm2_av_->add(i.first, i.second);
+      const double w = (istate < static_cast<int>(weight_.size())) ? weight_[istate] : (1.0 / static_cast<double>(nstate_));
+      for (auto& i : *rdm1_[istate]) {
+        auto scaled = i.second->copy();
+        scaled->scale(w);
+        rdm1_av_->add(i.first, scaled);
+      }
+      for (auto& i : *rdm2_[istate]) {
+        auto scaled = i.second->copy();
+        scaled->scale(w);
+        rdm2_av_->add(i.first, scaled);
+      }
     }
-    for (auto& i : *rdm1_av_) i.second->scale(1.0/nstate_);
-    for (auto& i : *rdm2_av_) i.second->scale(1.0/nstate_);
     rdm2_av_->emplace_perm({{0,3,2,1}},-1);
     rdm2_av_->emplace_perm({{2,3,0,1}}, 1);
     rdm2_av_->emplace_perm({{2,1,0,3}},-1);

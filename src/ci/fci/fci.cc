@@ -135,7 +135,10 @@ void FCI::common_init() {
   // neleb can be = 0, so long as nelea > 0
   if (nelea_ <= 0 || neleb_ < 0)
     throw runtime_error("#electrons cannot be zero/negative in FCI");
-  weight_ = vector<double>(nstate_, 1.0/static_cast<double>(nstate_));
+  weight_ = GASSpec::parse_weights(idata_, nstate_);
+  gas_ = GASSpec::from_ptree(idata_, norb_, nelea_ + neleb_, nstate_);
+  if (gas_)
+    gas_->print_summary();
 
   // initialize VecRDM
   rdm1_ = make_shared<VecRDM<1>>();
@@ -153,7 +156,9 @@ void FCI::model_guess(shared_ptr<Dvec> out) {
   const double* d = denom_->data();
   for (auto& abit : det_->string_bits_a()) {
     for (auto& bbit : det_->string_bits_b()) {
-      ordered_elements.emplace(*d++, make_pair(abit, bbit));
+      const double dv = *d++;
+      if (!gas_ || gas_->allowed(abit, bbit))
+        ordered_elements.emplace(dv, make_pair(abit, bbit));
     }
   }
 
@@ -233,6 +238,7 @@ void FCI::generate_guess(const int nspin, const int nstate, shared_ptr<Dvec> out
       ss << "If the number is correct, a workaround may be to specify the \"nguess\" keyword.";
       throw logic_error(ss.str());
     }
+    if (gas_ && !gas_->allowed(alpha, beta)) continue;
 
     // make sure that we have enough unpaired alpha
     const int unpairalpha = (alpha ^ (alpha & beta)).count();
@@ -249,7 +255,10 @@ void FCI::generate_guess(const int nspin, const int nstate, shared_ptr<Dvec> out
     for (auto& iter : adapt.first) {
       out->data(oindex)->element(get<0>(iter), get<1>(iter)) = get<2>(iter)*fac;
     }
+    apply_gas_mask(out->data(oindex));
     out->data(oindex)->spin_decontaminate();
+    apply_gas_mask(out->data(oindex));
+    out->data(oindex)->normalize();
 
     cout << "     guess " << setw(3) << oindex << ":   closed " <<
           setw(20) << left << print_bit(closed_bit, norb_) << " open " << setw(20) << print_bit(open_bit, norb_) << right << endl;
@@ -272,10 +281,10 @@ vector<pair<bitset<nbit__> , bitset<nbit__>>> FCI::detseeds(const int ndet) cons
 
   double* diter = denom_->data();
   for (auto& aiter : det()->string_bits_a()) {
-    for (auto& biter : det()->string_bits_b()) {
+    for (auto& ibit : det()->string_bits_b()) {
       const double din = -(*diter);
-      if (tmp.begin()->first < din) {
-        tmp.emplace(din, make_pair(biter, aiter));
+      if ((!gas_ || gas_->allowed(aiter, ibit)) && tmp.begin()->first < din) {
+        tmp.emplace(din, make_pair(ibit, aiter));
         tmp.erase(tmp.begin());
       }
       ++diter;
@@ -371,8 +380,10 @@ void FCI::compute() {
         for (size_t i = 0; i != size; ++i) {
           target_array[i] = source_array[i] / min(en - denom_array[i], -0.1);
         }
-        cc_->data(ist)->normalize();
+        apply_gas_mask(cc_->data(ist));
         cc_->data(ist)->spin_decontaminate();
+        apply_gas_mask(cc_->data(ist));
+        cc_->data(ist)->normalize();
         cc_->data(ist)->synchronize();
       }
     }
@@ -414,4 +425,27 @@ void FCI::compute() {
         dipole.compute();
       }
   }
+}
+
+void FCI::apply_gas_mask(shared_ptr<Civec> v) const {
+  if (!gas_ || !v) return;
+  auto detv = v->det();
+  const auto& astr = detv->string_bits_a();
+  const auto& bstr = detv->string_bits_b();
+  const size_t lb = bstr.size();
+  double* ptr = v->data();
+  for (size_t ia = 0; ia < astr.size(); ++ia) {
+    const auto& abit = astr[ia];
+    double* row = ptr + ia * lb;
+    for (size_t ib = 0; ib < lb; ++ib) {
+      if (!gas_->allowed(abit, bstr[ib]))
+        row[ib] = 0.0;
+    }
+  }
+}
+
+void FCI::apply_gas_mask(shared_ptr<Dvec> v) const {
+  if (!gas_ || !v) return;
+  for (int i = 0; i < v->ij(); ++i)
+    apply_gas_mask(v->data(i));
 }

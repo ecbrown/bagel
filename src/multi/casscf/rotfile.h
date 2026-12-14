@@ -42,14 +42,15 @@ class RotationMatrix {
     const int nclosed_;
     const int nact_;
     const int nvirt_;
+    const bool has_aa_;
     const int size_;
     std::unique_ptr<DataType[]> data_;
 
   public:
-    RotationMatrix(const int iclos, const int iact, const int ivirt);
+    RotationMatrix(const int iclos, const int iact, const int ivirt, const bool has_aa = false);
     RotationMatrix(const RotationMatrix& o);
     RotationMatrix(std::shared_ptr<const RotationMatrix> o);
-    RotationMatrix(std::shared_ptr<const Matrix_base<DataType>> o, const int iclos, const int iact, const int ivirt);
+    RotationMatrix(std::shared_ptr<const Matrix_base<DataType>> o, const int iclos, const int iact, const int ivirt, const bool has_aa = false);
 
     std::shared_ptr<RotationMatrix<DataType>> clone() const;
     std::shared_ptr<RotationMatrix<DataType>> copy() const;
@@ -68,6 +69,7 @@ class RotationMatrix {
 
     // size of the file
     int size() const { return size_; }
+    bool has_aa() const { return has_aa_; }
     // zero out
     void zero() { fill(DataType(0.0)); }
     void fill(const DataType& a) { std::fill_n(data(), size_, a); }
@@ -108,21 +110,28 @@ class RotationMatrix {
     // closed-virtual block. virtual runs first
     DataType* ptr_vc() { return data() + (nclosed_+nvirt_)*nact_; }
     DataType& ele_vc(const int iv, const int ic) { return data_[(nclosed_+nvirt_)*nact_ + iv + ic*nvirt_]; }
+    // active-active inter-GAS block (strictly lower triangle t > u stored)
+    DataType* ptr_aa() { return data() + (nclosed_+nvirt_)*nact_ + nvirt_*nclosed_; }
+    DataType& ele_aa(const int it, const int iu) { return data_[(nclosed_+nvirt_)*nact_ + nvirt_*nclosed_ + it + iu*nact_]; }
     // const references and pointers
     const DataType& ele_ca(const int ic, const int ia) const { return data_[ic + ia*nclosed_]; }
     const DataType& ele_va(const int iv, const int ia) const { return data_[nclosed_*nact_ + iv + ia*nvirt_]; }
     const DataType& ele_vc(const int iv, const int ic) const { return data_[(nclosed_+nvirt_)*nact_ + iv + ic*nvirt_]; }
+    const DataType& ele_aa(const int it, const int iu) const { return data_[(nclosed_+nvirt_)*nact_ + nvirt_*nclosed_ + it + iu*nact_]; }
     const DataType* ptr_ca() const { return data(); }
     const DataType* ptr_va() const { return data() + nclosed_*nact_; }
     const DataType* ptr_vc() const { return data() + (nclosed_+nvirt_)*nact_; }
+    const DataType* ptr_aa() const { return data() + (nclosed_+nvirt_)*nact_ + nvirt_*nclosed_; }
 
     void ax_plus_y_ca(const DataType a, const ViewType mat);
     void ax_plus_y_va(const DataType a, const ViewType mat);
     void ax_plus_y_vc(const DataType a, const ViewType mat);
+    void ax_plus_y_aa(const DataType a, const ViewType mat);
 
     std::shared_ptr<MatType> ca_mat() const;
     std::shared_ptr<MatType> va_mat() const;
     std::shared_ptr<MatType> vc_mat() const;
+    std::shared_ptr<MatType> aa_mat() const;
 
     // unpack to Matrix
     std::shared_ptr<MatType> unpack(const DataType a = 0.0) const;

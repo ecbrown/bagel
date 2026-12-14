@@ -50,7 +50,7 @@ class FCI : public FCI_base {
       ar << boost::serialization::base_object<Method>(*this);
       ar << max_iter_ << davidson_subspace_ << nguess_ << thresh_ << print_thresh_
          << nelea_ << neleb_ << ncore_ << norb_ << nstate_ << det_
-         << energy_ << cc_ << rdm1_ << rdm2_ << weight_ << rdm1_av_ << rdm2_av_ << davidson_;
+         << energy_ << cc_ << rdm1_ << rdm2_ << weight_ << rdm1_av_ << rdm2_av_ << davidson_ << gas_;
     }
     template<class Archive>
     void load(Archive& ar, const unsigned int) {
@@ -58,7 +58,7 @@ class FCI : public FCI_base {
       ar >> boost::serialization::base_object<Method>(*this);
       ar >> max_iter_ >> davidson_subspace_ >> nguess_ >> thresh_ >> print_thresh_
          >> nelea_ >> neleb_ >> ncore_ >> norb_ >> nstate_ >> det_
-         >> energy_ >> cc_ >> rdm1_ >> rdm2_ >> weight_ >> rdm1_av_ >> rdm2_av_ >> davidson_;
+         >> energy_ >> cc_ >> rdm1_ >> rdm2_ >> weight_ >> rdm1_av_ >> rdm2_av_ >> davidson_ >> gas_;
       restarted_ = true;
     }
 
@@ -93,6 +93,9 @@ class FCI : public FCI_base {
     std::shared_ptr<const Dvec> civectors() const override { return cc_; }
 
     virtual void update(std::shared_ptr<const Matrix>) = 0;
+
+    void apply_gas_mask(std::shared_ptr<Civec> v) const;
+    void apply_gas_mask(std::shared_ptr<Dvec> v) const;
 
     void compute_rdm12() override;
     void compute_rdm12(const int ist, const int jst) override;

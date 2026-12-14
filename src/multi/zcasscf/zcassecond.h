@@ -57,6 +57,7 @@ class ZCASSecond_base : public ZCASSCF {
 
     virtual void impose_symmetry(std::shared_ptr<ZMatrix>) const override = 0;
     virtual void impose_symmetry(std::shared_ptr<ZRotFile>) const override = 0;
+    void impose_gas_mask(std::shared_ptr<ZRotFile>) const;
 
     virtual void trans_natorb() = 0;
     virtual bool kramers() const = 0;

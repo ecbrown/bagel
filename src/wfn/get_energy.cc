@@ -111,7 +111,7 @@ get_energy(const string title, shared_ptr<const PTree> itree, shared_ptr<const G
       } else
         throw runtime_error("unknown FCI algorithm specified. " + algorithm);
     }
-    else if (title == "casscf") {
+    else if (title == "casscf" || title == "sagasscf" || title == "gasscf") {
       string algorithm = itree->get<string>("algorithm", "");
       if (algorithm == "second" || algorithm == "") {
         auto m = make_shared<CASSecond>(itree, geom, ref);           m->compute();   out = m->energy(target);   ref = m->conv_to_ref();
@@ -122,7 +122,7 @@ get_energy(const string title, shared_ptr<const PTree> itree, shared_ptr<const G
     }
     else if (title == "nevpt2")  { auto m = make_shared<NEVPT2<double>>(itree, geom, ref);          m->compute();   out = m->energy();    ref = m->conv_to_ref(); }
     else if (title == "dnevpt2") { auto m = make_shared<NEVPT2<complex<double>>>(itree, geom, ref); m->compute();   out = m->energy();    ref = m->conv_to_ref(); }
-    else if (title == "zcasscf") {
+    else if (title == "zcasscf" || title == "zsagasscf" || title == "zgasscf") {
       string algorithm = itree->get<string>("algorithm", "");
       if (algorithm == "second" || algorithm == "") {
         auto m = make_shared<ZCASSecond>(itree, geom, ref);          m->compute();   out = m->energy(target);   ref = m->conv_to_ref();
@@ -142,7 +142,7 @@ get_energy(const string title, shared_ptr<const PTree> itree, shared_ptr<const G
     else if (title == "current") { auto m = make_shared<Current>(itree, geom, ref);          m->compute();                             ref = m->conv_to_ref(); }
     else if (title == "fci")     { auto m = make_shared<FCI_London>(itree, geom, ref);       m->compute();   out = m->energy(target);  ref = m->conv_to_ref(); }
     else if (title == "zfci")    { auto m = make_shared<RelFCI>(itree, geom, ref);           m->compute();   out = m->energy(target);  ref = m->conv_to_ref(); }
-    else if (title == "zcasscf") {
+    else if (title == "zcasscf" || title == "zsagasscf" || title == "zgasscf") {
       string algorithm = itree->get<string>("algorithm", "");
       if (algorithm == "second" || algorithm == "") {
         auto m = make_shared<ZCASSecond_London>(itree, geom, ref);   m->compute();   out = m->energy(target);   ref = m->conv_to_ref();

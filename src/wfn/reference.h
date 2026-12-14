@@ -33,6 +33,7 @@
 #include <src/wfn/ciwfn.h>
 #include <src/wfn/rdm.h>
 #include <src/wfn/coeff.h>
+#include <src/wfn/gasspec.h>
 #include <src/util/vec.h>
 
 // all the info to construct wave functions
@@ -76,6 +77,9 @@ class Reference : public std::enable_shared_from_this<Reference> {
     std::shared_ptr<const RDM<1>> rdm1_av_;
     std::shared_ptr<const RDM<2>> rdm2_av_;
 
+    std::shared_ptr<const GASSpec> gas_;
+    std::vector<double> state_weights_;
+
   private:
     // serialization
     friend class boost::serialization::access;
@@ -83,7 +87,8 @@ class Reference : public std::enable_shared_from_this<Reference> {
     template<class Archive>
     void serialize(Archive& ar, const unsigned int) {
       ar & geom_ & coeff_ & coeffA_ & coeffB_ & noccA_ & noccB_ & energy_ & prop_freq_ & prop_ir_ & prop_eig_
-         & hcore_ & eig_ & eigB_ & occup_ & nclosed_ & nact_ & nvirt_ & nstate_ & is_skelton_ & ciwfn_ & rdm1_ & rdm2_ & rdm1_av_ & rdm2_av_;
+         & hcore_ & eig_ & eigB_ & occup_ & nclosed_ & nact_ & nvirt_ & nstate_ & is_skelton_ & ciwfn_ & rdm1_ & rdm2_ & rdm1_av_ & rdm2_av_
+         & gas_ & state_weights_;
     }
 
   public:
@@ -99,7 +104,10 @@ class Reference : public std::enable_shared_from_this<Reference> {
 
     // copy construct with optionally updating coeff
     Reference(const Reference& o, std::shared_ptr<const Coeff> c = nullptr) :
-      Reference(o.geom(), c ? c : o.coeff(), o.nclosed(), o.nact(), o.nvirt(), o.energy(), o.rdm1(), o.rdm2(), o.rdm1_av(), o.rdm2_av(), o.ciwfn()) { }
+      Reference(o.geom(), c ? c : o.coeff(), o.nclosed(), o.nact(), o.nvirt(), o.energy(), o.rdm1(), o.rdm2(), o.rdm1_av(), o.rdm2_av(), o.ciwfn()) {
+      gas_ = o.gas_;
+      state_weights_ = o.state_weights_;
+    }
 
     // constructing a skelton
     Reference(std::shared_ptr<const Geometry> g) : geom_(g), hcore_(std::make_shared<Hcore>(g)), is_skelton_(true) { }
@@ -166,6 +174,11 @@ class Reference : public std::enable_shared_from_this<Reference> {
     double energy(const int i) const { return energy_[i]; }
 
     std::shared_ptr<const CIWfn> ciwfn() const { return ciwfn_; }
+
+    void set_gas(std::shared_ptr<const GASSpec> g) { gas_ = g; }
+    std::shared_ptr<const GASSpec> gas() const { return gas_; }
+    void set_state_weights(const std::vector<double>& w) { state_weights_ = w; }
+    const std::vector<double>& state_weights() const { return state_weights_; }
 
     std::shared_ptr<const VecRDM<1>> rdm1() const { return rdm1_; }
     std::shared_ptr<const VecRDM<2>> rdm2() const { return rdm2_; }

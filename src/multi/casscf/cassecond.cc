@@ -88,7 +88,8 @@ void CASSecond::compute() {
 
     for (int miter = 0; miter != max_micro_iter_; ++miter) {
       Timer mtimer;
-      shared_ptr<const RotFile> sigma = compute_hess_trial(trot, half, halfa, cfock, afock, qxr);
+      shared_ptr<RotFile> sigma = compute_hess_trial(trot, half, halfa, cfock, afock, qxr);
+      impose_gas_mask(sigma);
       shared_ptr<const RotFile> residual;
       double lambda, epsilon, stepsize;
       tie(residual, lambda, epsilon, stepsize) = solver.compute_residual(trot, sigma);
@@ -105,10 +106,12 @@ void CASSecond::compute() {
         break;
 
       trot = apply_denom(residual, denom, -epsilon, 1.0/lambda);
+      impose_gas_mask(trot);
       for (int i = 0; i != 10; ++i) {
         const double norm = solver.orthog(trot);
         if (norm > 0.25) break;
       }
+      impose_gas_mask(trot);
     }
 
     shared_ptr<const RotFile> sol = solver.civec();
@@ -186,7 +189,7 @@ shared_ptr<RotFile> CASSecond::apply_denom(shared_ptr<const RotFile> grad, share
 
 
 shared_ptr<RotFile> CASSecond::compute_gradient(shared_ptr<const Matrix> cfock, shared_ptr<const Matrix> afock, shared_ptr<const Matrix> qxr) const {
-  auto sigma = make_shared<RotFile>(nclosed_, nact_, nvirt_);
+  auto sigma = make_shared<RotFile>(nclosed_, nact_, nvirt_, has_inter_gas_aa());
   shared_ptr<const RDM<1>> rdm1 = fci_->rdm1_av();
   if (nclosed_) {
     double* target = sigma->ptr_vc();
@@ -213,13 +216,22 @@ shared_ptr<RotFile> CASSecond::compute_gradient(shared_ptr<const Matrix> cfock, 
         blas::ax_plus_y_n(-2.0*rdm1->element(j,i), cfock->element_ptr(0,nclosed_+j), nclosed_, target);
     }
   }
+  if (has_inter_gas_aa()) {
+    Matrix rdm1m(nact_, nact_);
+    copy_n(rdm1->data(), nact_*nact_, rdm1m.data());
+    const Matrix fgen = *cfock->get_submatrix(nclosed_, nclosed_, nact_, nact_) * rdm1m + *qxr->cut(nclosed_, nocc_);
+    for (int u = 0; u < nact_; ++u)
+      for (int t = u + 1; t < nact_; ++t)
+        if (!gas_->same_gas(t, u))
+          sigma->ele_aa(t, u) = 2.0 * (fgen(t, u) - fgen(u, t));
+  }
   return sigma;
 }
 
 
 shared_ptr<RotFile> CASSecond::compute_denom(shared_ptr<const DFHalfDist> half, shared_ptr<const DFHalfDist> half_1j, shared_ptr<const DFHalfDist> halfa,
                                              shared_ptr<const Matrix> cfock, shared_ptr<const Matrix> afock) const {
-  auto denom = make_shared<RotFile>(nclosed_, nact_, nvirt_);
+  auto denom = make_shared<RotFile>(nclosed_, nact_, nvirt_, has_inter_gas_aa());
   const MatView ccoeff = coeff_->slice(0, nclosed_);
   const MatView acoeff = coeff_->slice(nclosed_, nocc_);
   const MatView vcoeff = coeff_->slice(nocc_, nocc_+nvirt_);
@@ -312,6 +324,22 @@ shared_ptr<RotFile> CASSecond::compute_denom(shared_ptr<const DFHalfDist> half, 
       }
     }
   }
+  if (has_inter_gas_aa()) {
+    const Matrix fcaa = *cfock->get_submatrix(nclosed_, nclosed_, nact_, nact_);
+    const Matrix faaa = *afock->get_submatrix(nclosed_, nclosed_, nact_, nact_);
+    const Matrix fcd = fcaa * rdm1;
+    const Matrix s1 = fcd + *fcd.transpose();
+    for (int u = 0; u < nact_; ++u) {
+      for (int t = u + 1; t < nact_; ++t) {
+        if (!gas_->same_gas(t, u)) {
+          double d = 2.0 * (fcaa(t, t) * rdm1(u, u) + fcaa(u, u) * rdm1(t, t) - 2.0 * fcaa(t, u) * rdm1(t, u))
+                     - (s1(t, t) + s1(u, u)) + 2.0 * (faaa(t, t) + faaa(u, u));
+          if (fabs(d) < 1.0e-4) d = (d >= 0.0 ? 1.0 : -1.0);
+          denom->ele_aa(t, u) = d;
+        }
+      }
+    }
+  }
   return denom;
 }
 
@@ -323,6 +351,7 @@ shared_ptr<RotFile> CASSecond::compute_hess_trial(shared_ptr<const RotFile> trot
   shared_ptr<const Matrix> va = trot->va_mat();
   shared_ptr<const Matrix> ca = nclosed_ ? trot->ca_mat() : nullptr;
   shared_ptr<const Matrix> vc = nclosed_ ? trot->vc_mat() : nullptr;
+  shared_ptr<const Matrix> aa = has_inter_gas_aa() ? trot->aa_mat() : nullptr;
 
   shared_ptr<const Matrix> fcaa = cfock->get_submatrix(nclosed_, nclosed_, nact_, nact_);
   shared_ptr<const Matrix> faaa = afock->get_submatrix(nclosed_, nclosed_, nact_, nact_);
@@ -363,9 +392,14 @@ shared_ptr<RotFile> CASSecond::compute_hess_trial(shared_ptr<const RotFile> trot
     sigma->ax_plus_y_vc(32.0, vcoeff % gt * ccoeff);
     sigma->ax_plus_y_va(16.0, vcoeff % gt * acoeff * rdm1);
     sigma->ax_plus_y_ca(-16.0, ccoeff % gt * acoeff * rdm1);
+    if (aa) {
+      const Matrix gaa = acoeff % gt * acoeff * rdm1;
+      sigma->ax_plus_y_aa(16.0, gaa - *gaa.transpose());
+    }
   }
-  // g(t_va - t_ca)
-  const Matrix tcoeff = nclosed_ ? (vcoeff * *va - ccoeff * *ca) : vcoeff * *va;
+  // g(t_va - t_ca + t_aa)
+  Matrix tcoeff = nclosed_ ? (vcoeff * *va - ccoeff * *ca) : vcoeff * *va;
+  if (aa) tcoeff += acoeff * *aa;
   shared_ptr<const DFHalfDist> halfta = geom_->df()->compute_half_transform(tcoeff);
   if (nclosed_) {
     shared_ptr<DFHalfDist> halftad = halfta->copy();
@@ -404,6 +438,10 @@ shared_ptr<RotFile> CASSecond::compute_hess_trial(shared_ptr<const RotFile> trot
     sigma->ax_plus_y_va( 4.0, vcoeff % (*qp + *qpp));
     if (nclosed_)
       sigma->ax_plus_y_ca(-4.0, ccoeff % (*qp + *qpp));
+    if (aa) {
+      const Matrix qaa_tr = acoeff % (*qp + *qpp);
+      sigma->ax_plus_y_aa(4.0, qaa_tr - *qaa_tr.transpose());
+    }
   }
 
   // next 1-electron contribution...
@@ -431,18 +469,78 @@ shared_ptr<RotFile> CASSecond::compute_hess_trial(shared_ptr<const RotFile> trot
       sigma->ax_plus_y_va(-2.0, *vc * *fcca * rdm1);
     }
   }
+  if (aa) {
+    Matrix D_pad(nmo_, nmo_);
+    D_pad.copy_block(nclosed_, nclosed_, nact_, nact_, rdm1);
+    Matrix Q_pad(nmo_, nmo_);
+    Q_pad.copy_block(0, nclosed_, nmo_, nact_, *qxr);
+    const Matrix Q_sym = Q_pad + *Q_pad.transpose();
+    const Matrix S_act = *cfock * D_pad + D_pad * *cfock;
+
+    auto g1q = [&](const Matrix& K) -> Matrix {
+      Matrix g = (*cfock * K * D_pad) * 2.0 + (D_pad * K * *cfock) * 2.0
+               - K * S_act - S_act * K - K * Q_sym - Q_sym * K;
+      if (nclosed_) {
+        Matrix C_pad(nmo_, nmo_);
+        for (int ic = 0; ic < nclosed_; ++ic) C_pad(ic, ic) = 2.0;
+        const Matrix F_tot = *cfock + *afock;
+        const Matrix S_closed = F_tot * C_pad + C_pad * F_tot;
+        g += (F_tot * K * C_pad) * 2.0 + (C_pad * K * F_tot) * 2.0 - K * S_closed - S_closed * K;
+      }
+      return g;
+    };
+
+    const Matrix K_full = *trot->unpack();
+    const Matrix G_full = g1q(K_full);
+    sigma->ax_plus_y_aa(2.0, *G_full.get_submatrix(nclosed_, nclosed_, nact_, nact_));
+
+    Matrix K_aa_only(nmo_, nmo_);
+    K_aa_only.copy_block(nclosed_, nclosed_, nact_, nact_, *aa);
+    const Matrix G_aa = g1q(K_aa_only);
+    if (nvirt_)
+      sigma->ax_plus_y_va(2.0, *G_aa.get_submatrix(nocc_, nclosed_, nvirt_, nact_));
+    if (nclosed_)
+      sigma->ax_plus_y_ca(2.0, *G_aa.get_submatrix(nclosed_, 0, nact_, nclosed_)->transpose());
+  }
   sigma->scale(0.5);
+  impose_gas_mask(sigma);
   return sigma;
+}
+
+
+void CASSecond::impose_gas_mask(shared_ptr<RotFile> o) const {
+  if (!has_inter_gas_aa() || !o || !o->has_aa()) return;
+  for (int u = 0; u < nact_; ++u) {
+    for (int t = 0; t < nact_; ++t) {
+      if (t <= u || gas_->same_gas(t, u))
+        o->ele_aa(t, u) = 0.0;
+    }
+  }
 }
 
 
 void CASSecond::trans_natorb() {
   auto trans = make_shared<Matrix>(nact_, nact_);
-  trans->add_diag(2.0);
-  blas::ax_plus_y_n(-1.0, fci_->rdm1_av()->data(), nact_*nact_, trans->data());
-
   VectorB occup(nact_);
-  trans->diagonalize(occup);
+  if (has_inter_gas_aa()) {
+    Matrix full(nact_, nact_);
+    full.add_diag(2.0);
+    blas::ax_plus_y_n(-1.0, fci_->rdm1_av()->data(), nact_*nact_, full.data());
+    for (const auto& rg : gas_->ranges()) {
+      const int ng = rg.second - rg.first;
+      if (ng > 0) {
+        Matrix sub = *full.get_submatrix(rg.first, rg.first, ng, ng);
+        VectorB sub_occ(ng);
+        sub.diagonalize(sub_occ);
+        trans->copy_block(rg.first, rg.first, ng, ng, sub);
+        copy_n(sub_occ.data(), ng, occup.data() + rg.first);
+      }
+    }
+  } else {
+    trans->add_diag(2.0);
+    blas::ax_plus_y_n(-1.0, fci_->rdm1_av()->data(), nact_*nact_, trans->data());
+    trans->diagonalize(occup);
+  }
 
   if (natocc_) {
     cout << " " << endl;

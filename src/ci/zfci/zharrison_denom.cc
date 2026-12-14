@@ -64,5 +64,19 @@ void ZHarrison::const_denom() {
   }
 
   tasks.compute();
+  if (gas_) {
+    for (auto& i : space_->detmap()) {
+      shared_ptr<const Determinants> det = i.second;
+      shared_ptr<Dvec> cdenom = denom_->find(det->nelea(), det->neleb());
+      const auto& astr = det->string_bits_a();
+      const auto& bstr = det->string_bits_b();
+      const size_t lb = bstr.size();
+      double* dptr = cdenom->data();
+      for (size_t ia = 0; ia < astr.size(); ++ia)
+        for (size_t ib = 0; ib < lb; ++ib)
+          if (!gas_->allowed(astr[ia], bstr[ib]))
+            dptr[ia * lb + ib] = 1.0e12;
+    }
+  }
   denom_t.tick_print("denom");
 }

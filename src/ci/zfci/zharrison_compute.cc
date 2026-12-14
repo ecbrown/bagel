@@ -36,6 +36,9 @@ using namespace bagel;
 shared_ptr<RelZDvec> ZHarrison::form_sigma(shared_ptr<const RelZDvec> ccvec, shared_ptr<const ZMOFile> jop, const vector<int>& conv) const {
   auto sigmavec = make_shared<RelZDvec>(space_, nstate_);
   auto sigmavec_trans = sigmavec->clone(); // important note: the space stays the same after transposition
+  shared_ptr<RelZDvec> masked = gas_ ? ccvec->copy() : nullptr;
+  if (masked) apply_gas_mask(masked);
+  const auto& src_cc = masked ? masked : ccvec;
 
   for (auto& isp : space_->detmap()) {
     shared_ptr<const Determinants> base_det = isp.second;
@@ -45,7 +48,7 @@ shared_ptr<RelZDvec> ZHarrison::form_sigma(shared_ptr<const RelZDvec> ccvec, sha
     for (int istate = 0; istate != nstate_; ++istate) {
       if (conv[istate]) continue;
 
-      shared_ptr<const ZCivec> cc = ccvec->find(nelea, neleb)->data(istate);
+      shared_ptr<const ZCivec> cc = src_cc->find(nelea, neleb)->data(istate);
       sigma_one(cc, sigmavec, jop, istate, /*diag*/true, /*transpose*/false);
 
       shared_ptr<const ZCivec> cc_trans = cc->transpose();
@@ -66,6 +69,7 @@ shared_ptr<RelZDvec> ZHarrison::form_sigma(shared_ptr<const RelZDvec> ccvec, sha
     }
   }
 
+  if (gas_) apply_gas_mask(sigmavec);
   return sigmavec;
 }
 
@@ -74,6 +78,9 @@ shared_ptr<RelZDvec> ZHarrison::form_sigma(shared_ptr<const RelZDvec> ccvec, sha
 shared_ptr<RelZDvec> ZHarrison::form_sigma(shared_ptr<const RelZDvec> ccvec, shared_ptr<const ZMOFile> jop, const vector<int>& conv) const {
   auto sigmavec = make_shared<RelZDvec>(space_, nstate_);
   auto sigmavec_trans = sigmavec->clone(); // important note: the space stays the same after transposition
+  shared_ptr<RelZDvec> masked = gas_ ? ccvec->copy() : nullptr;
+  if (masked) apply_gas_mask(masked);
+  const auto& src_cc = masked ? masked : ccvec;
 
   int icnt = 0;
   for (auto& isp : space_->detmap()) {
@@ -84,7 +91,7 @@ shared_ptr<RelZDvec> ZHarrison::form_sigma(shared_ptr<const RelZDvec> ccvec, sha
     for (int istate = 0; istate != nstate_; ++istate) {
       if (conv[istate]) continue;
 
-      shared_ptr<const ZCivec> cc = ccvec->find(nelea, neleb)->data(istate);
+      shared_ptr<const ZCivec> cc = src_cc->find(nelea, neleb)->data(istate);
       icnt = sigma_one_parallel(icnt, cc, sigmavec, jop, istate, /*diag*/true, /*transpose*/false);
 
       shared_ptr<const ZCivec> cc_trans = cc->transpose();
@@ -106,6 +113,7 @@ shared_ptr<RelZDvec> ZHarrison::form_sigma(shared_ptr<const RelZDvec> ccvec, sha
     }
   }
 
+  if (gas_) apply_gas_mask(sigmavec);
   return sigmavec;
 }
 #endif
