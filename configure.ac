@@ -92,6 +92,28 @@ if test "x${compile_smith}" != xno; then
   AC_DEFINE([COMPILE_SMITH], [], [Compile SMITH generated code])
 fi
 
+# optional canonical AIM HDF5 V110 exporter (--with-aim-h5=yes|no|auto)
+AC_ARG_WITH(aim-h5, [AS_HELP_STRING([--with-aim-h5], [enable canonical 14-group AIM HDF5 V110 exporter (default: auto)])], [with_aim_h5=$withval], [with_aim_h5=auto])
+have_aim_h5=no
+if test "x${with_aim_h5}" != xno; then
+  AC_CHECK_HEADER([hdf5.h], [
+    AC_CHECK_LIB([hdf5], [H5Fcreate], [
+      have_aim_h5=yes
+      LIBS="-lhdf5 $LIBS"
+      AC_DEFINE([HAVE_AIM_H5], [1], [Define if HDF5 AIM exporter is enabled])
+    ], [
+      if test "x${with_aim_h5}" = xyes; then
+        AC_MSG_ERROR([--with-aim-h5 requested but -lhdf5 not found])
+      fi
+    ])
+  ], [
+    if test "x${with_aim_h5}" = xyes; then
+      AC_MSG_ERROR([--with-aim-h5 requested but hdf5.h not found])
+    fi
+  ])
+fi
+AM_CONDITIONAL([HAVE_AIM_H5], [test "x${have_aim_h5}" = xyes])
+
 AC_LANG_POP()
 
 if test "x${use_mkl}" = xyes; then

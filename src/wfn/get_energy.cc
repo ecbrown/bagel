@@ -44,6 +44,7 @@
 #include <src/smith/smith.h>
 #include <src/smith/caspt2grad.h>
 #include <src/prop/aim_wfx_export.h>
+#include <src/prop/aim_h5_export.h>
 #include <src/prop/current.h>
 #include <src/prop/moprint.h>
 #include <src/wfn/get_energy.h>
@@ -134,6 +135,7 @@ get_energy(const string title, shared_ptr<const PTree> itree, shared_ptr<const G
     } else if (title == "current")  throw runtime_error("Charge currents are only available when using a GIAO basis set reference.");
     else if (title == "moprint") { auto m = make_shared<MOPrint>(itree, geom, ref);          m->compute();                         ref = m->conv_to_ref();
     } else if (title == "aim_wfx" || title == "wfx") { aim_export::export_wfx_task(itree, geom, ref);
+    } else if (title == "aim_h5" || title == "aimh5") { aim_export::export_h5_task(itree, geom, ref);
     } else if (title == "molecule") {
     } else throw runtime_error(to_upper(title) + " : unknown method");
 
@@ -154,6 +156,7 @@ get_energy(const string title, shared_ptr<const PTree> itree, shared_ptr<const G
         cout << " Optimization algorithm " << algorithm << " is not compatible with ZCASSCF " << endl;
     } else if (title == "moprint") { auto m = make_shared<MOPrint>(itree, geom, ref);       m->compute();       ref = m->conv_to_ref();
     } else if (title == "aim_wfx" || title == "wfx") { aim_export::export_wfx_task(itree, geom, ref);
+    } else if (title == "aim_h5" || title == "aimh5") { aim_export::export_h5_task(itree, geom, ref);
     } else if (title == "molecule") {
     } else throw runtime_error(to_upper(title) + " method has not been implemented with an applied magnetic field.");
   }

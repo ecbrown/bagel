@@ -39,6 +39,7 @@
 #include <src/util/archive.h>
 #include <src/util/io/moldenout.h>
 #include <src/prop/aim_wfx_export.h>
+#include <src/prop/aim_h5_export.h>
 
 using namespace std;
 using namespace bagel;
@@ -250,8 +251,10 @@ void bagel::impl::run_bagel_(shared_ptr<const PTree> idata, const string& input_
 
   }
 
-  if (geom && ref)
+  if (geom && ref) {
     aim_export::maybe_auto_export_wfx(geom, ref, input_name);
+    aim_export::maybe_auto_export_h5(geom, ref, input_name);
+  }
 
   print_footer();
 }
