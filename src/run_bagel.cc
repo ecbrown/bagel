@@ -38,19 +38,31 @@
 #include <src/asd/multisite/multisite.h>
 #include <src/util/archive.h>
 #include <src/util/io/moldenout.h>
+#include <src/prop/aim_wfx_export.h>
 
 using namespace std;
 using namespace bagel;
 
 namespace bagel { namespace impl {
-  void run_bagel_(shared_ptr<const PTree> idata);
+  void run_bagel_(shared_ptr<const PTree> idata, const string& input_name = "");
 } }
+
+
+static string stem_from_path(const string& p) {
+  if (p.empty()) return "bagel";
+  const size_t slash = p.find_last_of("/\\");
+  string base = (slash == string::npos) ? p : p.substr(slash + 1);
+  const size_t dot = base.find_last_of('.');
+  if (dot != string::npos && dot > 0)
+    base = base.substr(0, dot);
+  return base.empty() ? string("bagel") : base;
+}
 
 
 void bagel::run_bagel_from_input(const string& input) {
   static_variables();
   auto idata = make_shared<const PTree>(input);
-  impl::run_bagel_(idata);
+  impl::run_bagel_(idata, stem_from_path(input));
 }
 
 
@@ -58,11 +70,11 @@ void bagel::run_bagel_from_json(const string& input) {
   static_variables();
   stringstream ss; ss << input;
   auto idata = make_shared<const PTree>(ss);
-  impl::run_bagel_(idata);
+  impl::run_bagel_(idata, "bagel");
 }
 
 
-void bagel::impl::run_bagel_(shared_ptr<const PTree> idata) {
+void bagel::impl::run_bagel_(shared_ptr<const PTree> idata, const string& input_name) {
 
   print_header();
 
@@ -237,6 +249,9 @@ void bagel::impl::run_bagel_(shared_ptr<const PTree> idata) {
     cout << endl;
 
   }
+
+  if (geom && ref)
+    aim_export::maybe_auto_export_wfx(geom, ref, input_name);
 
   print_footer();
 }
