@@ -73,7 +73,7 @@ void run_aim_direct_task(
   const int pop_ints = itree->get<int>("ints", 1);
   const string wfx_in = itree->get<string>("wfx", "bagel.in.wfx");
   const string wfx_out = itree->get<string>("wfx_out", "bagel.out.wfx");
-  const string h5_out = itree->get<string>("h5", "bagel.out.h5");
+  const string h5_out = itree->get<string>("h5", "bagel.out.aimh5");
 
   int iqa_mode = AIM_H5_IQA_AUTO;
   if (iqa_str == "off" || iqa_str == "none" || iqa_str == "0")
@@ -145,7 +145,7 @@ bool maybe_auto_aim_direct(
   auto ptree = make_shared<PTree>();
   ptree->put<string>("wfx", (filesystem::path(dir) / (prefix + ".in.wfx")).string());
   ptree->put<string>("wfx_out", (filesystem::path(dir) / (prefix + ".out.wfx")).string());
-  ptree->put<string>("h5", (filesystem::path(dir) / (prefix + ".out.h5")).string());
+  ptree->put<string>("h5", (filesystem::path(dir) / (prefix + ".out.aimh5")).string());
   ptree->put<int>("threads", 0);
   ptree->put<string>("iqa", "auto");
   ptree->put<int>("ints", 1);

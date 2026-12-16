@@ -24,6 +24,7 @@
 
 #include <array>
 #include <complex>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -42,6 +43,16 @@ struct UnrolledPrimitives {
   std::vector<int> lx;
   std::vector<int> ly;
   std::vector<int> lz;
+};
+
+struct BasisShellArchive {
+  int n_records = 0;
+  int n_primitives = 0;
+  // Per-record fields, stored in the AIM Basis Shell Archive order.
+  std::vector<int> records;       // [n_records][center,l,cart,group,norm,nprim]
+  std::vector<int> primitive_offsets;
+  std::vector<double> exponents;
+  std::vector<double> contraction_coefficients;
 };
 
 struct SpinorBlockRDM1 {
@@ -65,6 +76,24 @@ struct StateMetaEntry {
   double weight = 1.0;
   double energy = 0.0;
   std::string label;
+  std::int64_t native_root = -1;
+  int root_index_base = 1;
+  bool has_native_root = false;
+  bool root_resolved = false;
+  std::int64_t ensemble_id = -1;
+  bool has_ensemble_id = false;
+  bool has_ensemble_member = false;
+  bool ensemble_member = false;
+  bool has_multiplicity = true;
+  bool has_energy = true;
+  bool has_ensemble_weight = true;
+  bool solved = true;
+  bool converged = true;
+  bool selected = false;
+  std::string symmetry;
+  std::string spin_sector;
+  std::string ensemble_label;
+  std::string data_status;
 };
 
 struct ExtractedWavefunction {
@@ -98,6 +127,11 @@ struct ExtractedWavefunction {
 
   // 1c / Large-component unrolled Cartesian primitives
   UnrolledPrimitives prim_l;
+  BasisShellArchive basis_shell_l;
+  BasisShellArchive basis_shell_s;
+  std::vector<double> nuclear_gaussian_exponents;
+  std::string nuclear_charge_model = "POINT";
+  std::string relativistic_hamiltonian;
 
   // 1c MOs (row-major [n_mo_total][n_prim_l])
   int n_mo_occ = 0;
@@ -144,6 +178,7 @@ struct ExtractedWavefunction {
 struct AimExportOptions {
   int state_index = 1;              // 1-based primary state
   bool quiet = false;
+  std::string state_spin_sector;    // optional declared solver sector for this exported root
 };
 
 int lxyz_to_keith_type(int lx, int ly, int lz);

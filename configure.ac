@@ -141,6 +141,66 @@ if test "x${use_mkl}" = xyes; then
     fi
 fi
 
+# The direct hosted AIM amalgamation uses BAGEL's configured BLAS/LAPACK
+# provider. BAGEL's own Fortran bridge uses the LP64 integer interface; select
+# oneMKL's matching LP64 libraries above, or use the provider already present
+# in LIBS. Do not silently build a hosted AIM copy against an unrelated or
+# guessed provider.
+have_aim_direct_blas=no
+have_aim_direct_mkl=no
+have_aim_direct_mkl_batch=no
+if test "x${enable_aim_direct}" = xyes; then
+    AC_MSG_CHECKING([whether BAGEL's configured libraries provide BLAS and LAPACK for direct AIM])
+    AC_LINK_IFELSE([AC_LANG_PROGRAM([[
+        extern void dgemm_(const char *, const char *, const int *, const int *, const int *,
+                          const double *, const double *, const int *, const double *, const int *,
+                          const double *, double *, const int *);
+        extern void dsyev_(const char *, const char *, const int *, double *, const int *, double *,
+                           double *, const int *, int *);
+        extern double ddot_(const int *, const double *, const int *, const double *, const int *);
+    ]], [[
+        const char no_trans = 'N', upper = 'U';
+        const int one = 1;
+        double a = 2.0, b = 3.0, c = 0.0, alpha = 1.0, beta = 0.0;
+        double eigenvalue = 0.0, work = 0.0;
+        int info = 0;
+        dgemm_(&no_trans, &no_trans, &one, &one, &one, &alpha, &a, &one, &b, &one, &beta, &c, &one);
+        dsyev_(&no_trans, &upper, &one, &a, &one, &eigenvalue, &work, &one, &info);
+        return ddot_(&one, &a, &one, &b, &one) == 0.0;
+    ]])], [have_aim_direct_blas=yes], [have_aim_direct_blas=no])
+    AC_MSG_RESULT([${have_aim_direct_blas}])
+    if test "x${have_aim_direct_blas}" != xyes; then
+        AC_MSG_ERROR([--enable-aim-direct requires BAGEL's existing LIBS to provide dgemm_, dsyev_, and ddot_; use --enable-mkl or pass BAGEL's BLAS/LAPACK link flags in LIBS])
+    fi
+
+    if test "x${use_mkl}" = xyes; then
+        have_aim_direct_mkl=yes
+        AC_MSG_CHECKING([whether BAGEL's LP64 oneMKL provides ABI-matched CBLAS batch GEMM])
+        AC_LINK_IFELSE([AC_LANG_PROGRAM([[
+            #include <limits.h>
+            #include <stdint.h>
+            #include <mkl.h>
+            #include <mkl_cblas.h>
+            _Static_assert(sizeof(MKL_INT) * CHAR_BIT == 32,
+                           "BAGEL uses the LP64 oneMKL integer interface");
+        ]], [[
+            CBLAS_TRANSPOSE trans[1] = { CblasNoTrans };
+            MKL_INT dim[1] = { 1 }, leading[1] = { 1 }, groups[1] = { 1 };
+            double alpha[1] = { 1.0 }, beta[1] = { 0.0 };
+            double av[1] = { 2.0 }, bv[1] = { 3.0 }, cv[1] = { 0.0 };
+            const double *a[1] = { av }, *b[1] = { bv };
+            double *c[1] = { cv };
+            cblas_dgemm_batch(CblasRowMajor, trans, trans, dim, dim, dim, alpha,
+                              a, leading, b, leading, beta, c, leading, 1, groups);
+            return cv[0] == 0.0;
+        ]])], [have_aim_direct_mkl_batch=yes], [have_aim_direct_mkl_batch=no])
+        AC_MSG_RESULT([${have_aim_direct_mkl_batch}])
+    fi
+fi
+AM_CONDITIONAL([AIM_DIRECT_BLAS], [test "x${have_aim_direct_blas}" = xyes])
+AM_CONDITIONAL([AIM_DIRECT_MKL], [test "x${have_aim_direct_mkl}" = xyes])
+AM_CONDITIONAL([AIM_DIRECT_MKL_BATCH], [test "x${have_aim_direct_mkl_batch}" = xyes])
+
 # ZGEMM3M is provided by MKL, OpenBLAS and perhaps others.
 AC_CHECK_FUNC([zgemm3m_], [AC_DEFINE([HAVE_ZGEMM3M], [1], [Define if zgemm3m_ is present in BLAS .])])
 

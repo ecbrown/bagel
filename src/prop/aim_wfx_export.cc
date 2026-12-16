@@ -177,6 +177,91 @@ AOUnrollMap unroll_large_basis(const shared_ptr<const Geometry>& geom) {
   return map_out;
 }
 
+BasisShellArchive archive_large_basis_shells(const shared_ptr<const Geometry>& geom) {
+  BasisShellArchive archive;
+  archive.primitive_offsets.push_back(0);
+
+  int atom_idx = 0;
+  int group_idx = 0;
+  for (const auto& atom : geom->atoms()) {
+    ++atom_idx;
+    for (const auto& sh : atom->shells()) {
+      if (sh->dummy()) continue;
+      const int n_prim = sh->num_primitive();
+      const int l = sh->angular_number();
+      const int cart = sh->spherical() ? 0 : 1;
+      const int group = group_idx++;
+      for (int ic = 0; ic < sh->num_contracted(); ++ic) {
+        const auto coeff = sh->contractions(ic);
+        if (n_prim <= 0 || static_cast<int>(coeff.size()) != n_prim)
+          throw runtime_error("AIM export: BAGEL shell has inconsistent primitive/contraction dimensions");
+
+        archive.records.push_back(atom_idx);
+        archive.records.push_back(l);
+        archive.records.push_back(cart);
+        archive.records.push_back(group);
+        // BAGEL stores primitive normalization and contraction normalization in
+        // the coefficients already; the AIM reconstruction must not apply it again.
+        archive.records.push_back(0);
+        archive.records.push_back(n_prim);
+        archive.exponents.insert(archive.exponents.end(), sh->exponents().begin(), sh->exponents().end());
+        archive.contraction_coefficients.insert(archive.contraction_coefficients.end(), coeff.begin(), coeff.end());
+        archive.n_primitives += n_prim;
+        archive.primitive_offsets.push_back(archive.n_primitives);
+        ++archive.n_records;
+      }
+    }
+  }
+
+  return archive;
+}
+
+BasisShellArchive archive_small_rkb_shells(const shared_ptr<const Geometry>& geom) {
+  BasisShellArchive archive;
+  archive.primitive_offsets.push_back(0);
+
+  using ShellKey = tuple<int, int, double>;
+  struct ShellKeyCmp {
+    bool operator()(const ShellKey& a, const ShellKey& b) const {
+      if (get<0>(a) != get<0>(b)) return get<0>(a) < get<0>(b);
+      if (get<1>(a) != get<1>(b)) return get<1>(a) < get<1>(b);
+      return get<2>(a) < get<2>(b);
+    }
+  };
+  map<ShellKey, int, ShellKeyCmp> seen;
+
+  int atom_idx = 0;
+  for (const auto& atom : geom->atoms()) {
+    ++atom_idx;
+    for (const auto& sh : atom->shells()) {
+      if (sh->dummy()) continue;
+      const int l = sh->angular_number();
+      for (const int small_l : {l - 1, l + 1}) {
+        if (small_l < 0) continue;
+        for (const double alpha : sh->exponents()) {
+          const ShellKey key(atom_idx, small_l, alpha);
+          if (seen.find(key) != seen.end()) continue;
+          const int group = archive.n_records;
+          seen.emplace(key, group);
+          archive.records.push_back(atom_idx);
+          archive.records.push_back(small_l);
+          archive.records.push_back(1);  // RKB small basis is Cartesian and uncontracted.
+          archive.records.push_back(group);
+          archive.records.push_back(0);  // Coefficients already use unnormalized primitives.
+          archive.records.push_back(1);
+          archive.primitive_offsets.push_back(archive.n_primitives + 1);
+          archive.exponents.push_back(alpha);
+          archive.contraction_coefficients.push_back(1.0);
+          ++archive.n_records;
+          ++archive.n_primitives;
+        }
+      }
+    }
+  }
+
+  return archive;
+}
+
 // Build deduplicated RKB small-component Cartesian primitives and derivative weights
 // dg/dx_dir = sum_{kp} deriv_to_prim[dir][kp * n_prim_l + ip] * g_kp(r)
 struct SmallUnrollMap {
@@ -294,6 +379,24 @@ void write_reals(ostream& os, const vector<double>& vals, const int per_line = 5
   }
 }
 
+void write_basis_shell_archive(ostream& os, const string& prefix, const BasisShellArchive& archive) {
+  if (archive.n_records == 0) return;
+  const string tag = prefix + " ";
+  os << "<" << tag << "Record Count>\n " << archive.n_records << "\n</" << tag << "Record Count>\n";
+  os << "<" << tag << "Records>\n";
+  write_ints(os, archive.records, 6);
+  os << "</" << tag << "Records>\n";
+  os << "<" << tag << "Primitive Offsets>\n";
+  write_ints(os, archive.primitive_offsets, 8);
+  os << "</" << tag << "Primitive Offsets>\n";
+  os << "<" << tag << "Primitive Exponents>\n";
+  write_reals(os, archive.exponents);
+  os << "</" << tag << "Primitive Exponents>\n";
+  os << "<" << tag << "Contraction Coefficients>\n";
+  write_reals(os, archive.contraction_coefficients);
+  os << "</" << tag << "Contraction Coefficients>\n";
+}
+
 bool has_lx_gt4(const UnrolledPrimitives& p) {
   for (int i = 0; i < p.n_prim; ++i)
     if (p.lx[i] + p.ly[i] + p.lz[i] >= 5) return true;
@@ -333,6 +436,9 @@ ExtractedWavefunction extract_wavefunction(
     out.atom_xyz.push_back(pos[0]);
     out.atom_xyz.push_back(pos[1]);
     out.atom_xyz.push_back(pos[2]);
+    out.nuclear_gaussian_exponents.push_back(atom->atom_exponent());
+    if (atom->atom_exponent() > 0.0)
+      out.nuclear_charge_model = "GAUSSIAN";
   }
 
   for (int k = 0; k < 3; ++k) {
@@ -346,6 +452,7 @@ ExtractedWavefunction extract_wavefunction(
 
   const AOUnrollMap large_map = unroll_large_basis(geom);
   out.prim_l = large_map.prim;
+  out.basis_shell_l = archive_large_basis_shells(geom);
 
   const auto relref = dynamic_pointer_cast<const RelReference>(ref);
   if (relref) {
@@ -362,9 +469,11 @@ ExtractedWavefunction extract_wavefunction(
     out.n_act = relref->nact();
     out.has_multiref = (relref->nact() > 0 && relref->ciwfn() != nullptr);
     out.kramers_mode = (relref->kramers() && !geom->nonzero_magnetic_field()) ? "KR" : "KU";
+    out.relativistic_hamiltonian = relref->breit() ? "4C_DCB" : (relref->gaunt() ? "4C_DCG" : "4C_DC");
 
     const SmallUnrollMap small_map = unroll_small_rkb(large_map);
     out.prim_s = small_map.prim;
+    out.basis_shell_s = archive_small_rkb_shells(geom);
 
     // Spinor eigenvalues and ground-level occupations
     out.kp_eig.assign(out.n_kp, 0.0);
@@ -413,7 +522,9 @@ ExtractedWavefunction extract_wavefunction(
     }
     out.n_alpha = (out.n_elec + 1) / 2;
     out.n_beta = out.n_elec / 2;
-    out.multiplicity = (out.n_elec % 2) + 1;
+    // A four-component spinor state has no alpha/beta population rule that
+    // determines total spin multiplicity, especially with Gaunt or Breit terms.
+    out.multiplicity = 0;
 
     // Large and Small spinor coefficients mapped from AO to unrolled Cartesian primitives
     const int npl = out.prim_l.n_prim;
@@ -483,18 +594,47 @@ ExtractedWavefunction extract_wavefunction(
     }
 
     // States, GAS, 4c KRDM1 & K2RDM2
-    const int nst = max(1, static_cast<int>(relref->nstate()));
-    out.target_state = (opts.state_index >= 1 && opts.state_index <= nst) ? opts.state_index : 1;
-    out.total_energy = !relref->energy().empty() ? relref->energy(out.target_state - 1) : 0.0;
+    const auto& energies = relref->energy();
+    if (energies.empty())
+      throw runtime_error("AIM export: relativistic Reference has no native total energy");
+    const int nst = static_cast<int>(energies.size());
+    if (opts.state_index < 1 || opts.state_index > nst)
+      throw runtime_error("AIM export: requested relativistic state is outside the native state list");
+    out.target_state = opts.state_index;
+    out.total_energy = energies.at(static_cast<size_t>(out.target_state - 1));
     const auto& sw = relref->state_weights();
     for (int ist = 0; ist < nst; ++ist) {
       StateMetaEntry sm;
       sm.state_index = ist + 1;
-      sm.mult = out.multiplicity;
-      sm.irrep = 1;
+      sm.mult = 0;
+      sm.irrep = 0;
       sm.weight = (ist < static_cast<int>(sw.size())) ? sw[ist] : (1.0 / static_cast<double>(nst));
       sm.energy = (ist < static_cast<int>(relref->energy().size())) ? relref->energy(ist) : out.total_energy;
-      sm.label = out.has_multiref ? ("BAGEL_ZCASSCF_R" + to_string(ist + 1)) : "BAGEL_DHF_GS";
+      sm.label = out.has_multiref ? ("BAGEL_ZCASSCF_NATIVE_ROOT_" + to_string(ist + 1)) : "BAGEL_DHF_NATIVE_ROOT_1";
+      sm.native_root = ist + 1;
+      sm.root_index_base = 1;
+      sm.has_native_root = true;
+      // BAGEL supplies an ordered native root here but no spatial irrep label.
+      // Keep the root and its source base; exact root-plus-symmetry resolution
+      // remains unavailable rather than guessing an irrep.
+      sm.root_resolved = false;
+      sm.ensemble_id = 0;
+      sm.has_ensemble_id = out.has_multiref;
+      sm.has_ensemble_member = true;
+      sm.ensemble_member = out.has_multiref;
+      sm.has_multiplicity = false;
+      sm.has_energy = true;
+      sm.has_ensemble_weight = out.has_multiref;
+      sm.solved = true;
+      sm.converged = true;
+      sm.selected = (ist + 1 == out.target_state);
+      sm.spin_sector = opts.state_spin_sector;
+      if (out.has_multiref) {
+        sm.ensemble_label = "BAGEL_ZCASSCF_STATE_AVERAGE";
+        sm.data_status = "legacy 4c state-specific Kramers 1-RDM and active 2-RDM blocks exported; spatial symmetry unavailable";
+      } else {
+        sm.data_status = "single-determinant 4c spinor state; pair density is determinant-derived; spatial symmetry unavailable";
+      }
       out.states.push_back(std::move(sm));
     }
 
@@ -548,6 +688,8 @@ ExtractedWavefunction extract_wavefunction(
           b1.re[static_cast<size_t>(c) * out.n_sp + c] = 1.0;
 
         const auto kr1 = relref->rdm1(ist, ist);
+        if (!kr1)
+          throw runtime_error("AIM export: missing state-specific relativistic 1-RDM for native root " + to_string(ist + 1));
         const auto r1exp = expand_kramers<1, complex<double>>(kr1, static_cast<size_t>(na));
         for (int i = 0; i < na_sp; ++i) {
           const int si = out.n_closed * 2 + block_to_striped(i);
@@ -570,6 +712,8 @@ ExtractedWavefunction extract_wavefunction(
         }
 
         const auto kr2 = relref->rdm2(ist, ist);
+        if (!kr2)
+          throw runtime_error("AIM export: missing state-specific relativistic active 2-RDM for native root " + to_string(ist + 1));
         const auto r2exp = expand_kramers<2, complex<double>>(kr2, static_cast<size_t>(na));
         const size_t n4 = static_cast<size_t>(na_sp) * na_sp * na_sp * na_sp;
         ActiveRDM2Block b2;
@@ -839,7 +983,8 @@ bool write_wfx(
   os << "<Number of Electrons>\n " << w.n_elec << "\n</Number of Electrons>\n";
   os << "<Number of Alpha Electrons>\n " << w.n_alpha << "\n</Number of Alpha Electrons>\n";
   os << "<Number of Beta Electrons>\n " << w.n_beta << "\n</Number of Beta Electrons>\n";
-  os << "<Electronic Spin Multiplicity>\n " << w.multiplicity << "\n</Electronic Spin Multiplicity>\n";
+  if (w.multiplicity > 0)
+    os << "<Electronic Spin Multiplicity>\n " << w.multiplicity << "\n</Electronic Spin Multiplicity>\n";
   os << "<Model>\n " << w.model << "\n</Model>\n";
 
   os << "<Nuclear Names>\n";
@@ -912,6 +1057,10 @@ bool write_wfx(
     os << "</Primitive Exponents Lx Ly Lz>\n";
   }
 
+  write_basis_shell_archive(os, w.is_relativistic ? "AIM Large Basis Shell" : "AIM Basis Shell", w.basis_shell_l);
+  if (w.is_relativistic)
+    write_basis_shell_archive(os, "AIM Small Basis Shell", w.basis_shell_s);
+
   os << "<Extended MO Count>\n " << w.n_mo_total << "\n</Extended MO Count>\n";
   os << "<Extended MO Primitive Coefficients>\n";
   for (int i = 0; i < w.n_mo_total; ++i) {
@@ -945,6 +1094,49 @@ bool write_wfx(
       os << " " << sm.state_index << " " << sm.mult << " " << sm.irrep
          << " " << setw(23) << sm.weight << " " << setw(23) << sm.energy << " " << sm.label << '\n';
     os << "</State Ensemble Metadata>\n";
+  }
+
+  if (w.is_relativistic && !w.states.empty()) {
+    os << "<AIM RDM State Catalog>\n";
+    os << scientific << setprecision(15);
+    for (const auto& sm : w.states) {
+      os << "<AIM State Identity Record>\n";
+      os << "<AIM State ID>\n " << (sm.state_index - 1) << "\n</AIM State ID>\n";
+      os << "<AIM State Solved>\n " << (sm.solved ? 1 : 0) << "\n</AIM State Solved>\n";
+      os << "<AIM State Converged>\n " << (sm.converged ? 1 : 0) << "\n</AIM State Converged>\n";
+      os << "<AIM State Selected>\n " << (sm.selected ? 1 : 0) << "\n</AIM State Selected>\n";
+      os << "<AIM Has Native Root>\n " << (sm.has_native_root ? 1 : 0) << "\n</AIM Has Native Root>\n";
+      if (sm.has_native_root) {
+        os << "<AIM Native Root>\n " << sm.native_root << "\n</AIM Native Root>\n";
+        os << "<AIM Native Root Index Base>\n " << sm.root_index_base << "\n</AIM Native Root Index Base>\n";
+        os << "<AIM Native Root Resolved>\n " << (sm.root_resolved ? 1 : 0) << "\n</AIM Native Root Resolved>\n";
+      }
+      os << "<AIM Has State Multiplicity>\n " << (sm.has_multiplicity ? 1 : 0) << "\n</AIM Has State Multiplicity>\n";
+      if (sm.has_multiplicity)
+        os << "<AIM State Multiplicity>\n " << sm.mult << "\n</AIM State Multiplicity>\n";
+      os << "<AIM Has State Spin Projection>\n 0\n</AIM Has State Spin Projection>\n";
+      os << "<AIM Has State Energy>\n " << (sm.has_energy ? 1 : 0) << "\n</AIM Has State Energy>\n";
+      if (sm.has_energy)
+        os << "<AIM State Energy Hartree>\n " << setw(23) << sm.energy << "\n</AIM State Energy Hartree>\n";
+      os << "<AIM Has Ensemble ID>\n " << (sm.has_ensemble_id ? 1 : 0) << "\n</AIM Has Ensemble ID>\n";
+      if (sm.has_ensemble_id)
+        os << "<AIM Ensemble ID>\n " << sm.ensemble_id << "\n</AIM Ensemble ID>\n";
+      os << "<AIM Has Ensemble Member>\n " << (sm.has_ensemble_member ? 1 : 0) << "\n</AIM Has Ensemble Member>\n";
+      if (sm.has_ensemble_member)
+        os << "<AIM Ensemble Member>\n " << (sm.ensemble_member ? 1 : 0) << "\n</AIM Ensemble Member>\n";
+      os << "<AIM Has Ensemble Weight>\n " << (sm.has_ensemble_weight ? 1 : 0) << "\n</AIM Has Ensemble Weight>\n";
+      if (sm.has_ensemble_weight)
+        os << "<AIM Ensemble Weight>\n " << setw(23) << sm.weight << "\n</AIM Ensemble Weight>\n";
+      os << "<AIM Producer>\n BAGEL\n</AIM Producer>\n";
+      os << "<AIM Method>\n " << w.model << "\n</AIM Method>\n";
+      if (!sm.symmetry.empty()) os << "<AIM State Symmetry>\n " << sm.symmetry << "\n</AIM State Symmetry>\n";
+      if (!sm.spin_sector.empty()) os << "<AIM State Spin Sector>\n " << sm.spin_sector << "\n</AIM State Spin Sector>\n";
+      if (!sm.label.empty()) os << "<AIM State Label>\n " << sm.label << "\n</AIM State Label>\n";
+      if (!sm.ensemble_label.empty()) os << "<AIM Ensemble Label>\n " << sm.ensemble_label << "\n</AIM Ensemble Label>\n";
+      if (!sm.data_status.empty()) os << "<AIM State Data Status>\n " << sm.data_status << "\n</AIM State Data Status>\n";
+      os << "</AIM State Identity Record>\n";
+    }
+    os << "</AIM RDM State Catalog>\n";
   }
 
   // 1c GAS & RDMs
@@ -983,6 +1175,15 @@ bool write_wfx(
   } else {
     // 4c Relativistic PGA-WFX-2.0 blocks
     os << "<Relativistic 4c and X2C Spinor Blocks>\n";
+    os << "<Relativistic Hamiltonian>\n " << w.relativistic_hamiltonian << " " << setprecision(15) << c__
+       << "\n</Relativistic Hamiltonian>\n";
+    os << "<Speed of Light au>\n " << setprecision(15) << c__ << "\n</Speed of Light au>\n";
+    os << "<Nuclear Charge Distribution>\n " << w.nuclear_charge_model << "\n</Nuclear Charge Distribution>\n";
+    if (w.nuclear_charge_model == "GAUSSIAN") {
+      os << "<Nuclear Gaussian Exponents>\n";
+      write_reals(os, w.nuclear_gaussian_exponents);
+      os << "</Nuclear Gaussian Exponents>\n";
+    }
     os << "<Large Component Primitive Count>\n " << w.prim_l.n_prim << "\n</Large Component Primitive Count>\n";
     os << "<Small Component Primitive Count>\n " << w.prim_s.n_prim << "\n</Small Component Primitive Count>\n";
     if (w.prim_s.n_prim > 0) {
@@ -1115,6 +1316,7 @@ void export_wfx_task(
   AimExportOptions opts;
   opts.state_index = itree->get<int>("state", 1);
   opts.quiet = itree->get<bool>("quiet", false);
+  opts.state_spin_sector = itree->get<string>("spin_sector", "");
   const string file = itree->get<string>("file", "bagel.wfx");
   write_wfx(geom, ref, file, opts);
 }

@@ -165,7 +165,7 @@ namespace std {
     return x;
   }
   template <typename T>
-  T* begin(T* x) {
+  T* begin(T*& x) {
     return x;
   }
 
